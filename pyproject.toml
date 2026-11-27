@@ -16,6 +16,11 @@ dependencies = [
 [project.optional-dependencies]
 # Reference-cloud constraints, pre-alignment and point-cloud export.
 cloud = ["open3d>=0.19.0"]
+# Plots of keypoints, matches, tie points and markers (pycolmap_ba.plotting).
+plot = [
+    "matplotlib>=3.11.1",
+    "opencv-python-headless>=5.0.0.93",
+]
 # Everything the enrich/ examples and notebooks need on top of the core.
 examples = [
     "imageio>=2.37.4",
