@@ -172,8 +172,16 @@ Consequences:
   datum equally well. Weight only matters where control *competes* with image
   information.
 - BA is a local optimiser. If the free network is in an arbitrary frame it must
-  first be brought close by a Sim3 alignment (`align_reconstruction_to_locations`),
-  otherwise the GCP residuals start hopeless and the solve diverges.
+  first be brought close by a Sim3 alignment, otherwise the GCP residuals start
+  hopeless and the solve diverges. `georef.align_to_points` does it from any
+  pairs of 3D points (same points in the model and in the world frame; a thin
+  wrapper over `geometry.estimate_similarity` + `reconstruction.transform`) and raises a `ValueError` if the transformation is not determined, e.g. fewer
+  than 3 pairs or collinear points. Two camera centres plus one marker off the
+  line between them is the minimum: the centres fix translation, scale and two
+  rotations, the marker the rotation about the baseline. Local marker
+  coordinates come from `geometry.triangulate_points`, and `georef.assess_alignment`
+  lists the residual of every centre, control marker and check point afterwards
+  (`georef.align_to_positions` is the camera-centres-only shortcut).
 
 **Check points** are GCPs whose image marks enter the bundle but whose world
 prior does not. They are triangulated by the adjustment, and their distance to

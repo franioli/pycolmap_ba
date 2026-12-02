@@ -26,7 +26,7 @@ import pandas as pd
 import pycolmap
 
 from ..core.covariance import std_norm, variance_factor
-from .geometry import rotation_error_deg
+from ..geometry import rotation_error_deg
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from ..core.bundle import BundleResult, SolverOptions

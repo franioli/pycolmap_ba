@@ -9,6 +9,7 @@ Custom bundle adjustment on top of pycolmap: ground control points (GCPs), pose 
 ```bash
 uv sync                    # core: pycolmap, pyceres, numpy, pandas
 uv sync --extra cloud      # + open3d, for reference-cloud constraints and export
+uv sync --extra plot       # + matplotlib, OpenCV, for pycolmap_ba.plotting
 uv sync --extra examples   # + what the enrich/ examples and notebooks need
 ```
 
