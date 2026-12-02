@@ -7,10 +7,9 @@ Custom bundle adjustment on top of pycolmap: ground control points (GCPs), pose 
 ## Setup
 
 ```bash
-uv sync                    # core: pycolmap, pyceres, numpy, pandas
-uv sync --extra cloud      # + open3d, for reference-cloud constraints and export
-uv sync --extra plot       # + matplotlib, OpenCV, for pycolmap_ba.plotting
-uv sync --extra examples   # + what the enrich/ examples and notebooks need
+uv sync                    # core: pycolmap, pyceres, numpy, pandas, matplotlib, OpenCV
+uv sync --extra cloud      # + open3d (~1 GB), for reference-cloud constraints and export
+uv sync --extra examples   # + open3d and what the enrich/ examples and notebooks need
 ```
 
 pycolmap comes from a local ONNX-enabled wheel (PyPI wheels crash on ALIKED/LightGlue), which pins Python to 3.12. See [docs/building_pycolmap_onnx.md](docs/building_pycolmap_onnx.md).
