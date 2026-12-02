@@ -2,7 +2,6 @@
 name = "pycolmap-ba"
 version = "0.1.0"
 description = "Custom bundle adjustment (GCPs, pose priors) on top of pycolmap."
-# Upper-bounded because the local pycolmap wheel is cp312-only.
 requires-python = ">=3.12,<3.15"
 
 dependencies = [
@@ -11,21 +10,15 @@ dependencies = [
     "pandas>=3.0.5",
     "pyceres>=2.6",
     "pycolmap>=4.2.0.dev0",
+    "matplotlib>=3.11.1",
+    "opencv-python-headless>=5.0.0.93",
 ]
 
 [project.optional-dependencies]
 # Reference-cloud constraints, pre-alignment and point-cloud export.
 cloud = ["open3d>=0.19.0"]
-# Plots of keypoints, matches, tie points and markers (pycolmap_ba.plotting).
-plot = ["matplotlib>=3.11.1", "opencv-python-headless>=5.0.0.93"]
 # Everything the enrich/ examples and notebooks need on top of the core.
-examples = [
-    "imageio>=2.37.4",
-    "ipykernel>=7.3.0",
-    "matplotlib>=3.11.1",
-    "open3d>=0.19.0",
-    "opencv-python-headless>=5.0.0.93",
-]
+examples = ["pycolmap-ba[cloud]", "imageio>=2.37.4", "ipykernel>=7.3.0"]
 
 [dependency-groups]
 # Installed in the Docker image too, so the tests run there.

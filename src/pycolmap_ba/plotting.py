@@ -1,7 +1,7 @@
 """Plot keypoints, matches, tie points and markers (GCPs) on images.
 
-Needs the `plot` extra: `pip install 'pycolmap-ba[plot]'` (matplotlib and
-OpenCV). Not imported by `pycolmap_ba` itself, so the core install stays light.
+Needs matplotlib and OpenCV, both regular dependencies. Not imported by
+`pycolmap_ba` itself, so importing the core stays fast.
 
 All image coordinates are taken in the COLMAP convention (origin at the
 top-left *corner* of the top-left pixel, pixel centres at +0.5) and shifted by
@@ -21,20 +21,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pycolmap
-
-try:
-    import cv2
-    import matplotlib.pyplot as plt
-    from matplotlib.axes import Axes
-    from matplotlib.collections import LineCollection
-except ImportError as err:  # pragma: no cover - depends on the environment
-    raise ImportError(
-        "pycolmap_ba.plotting needs matplotlib and OpenCV: "
-        "pip install 'pycolmap-ba[plot]'"
-    ) from err
+from matplotlib.axes import Axes
+from matplotlib.collections import LineCollection
 
 __all__ = [
     "draw_markers_full_res",
