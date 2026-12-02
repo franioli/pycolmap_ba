@@ -20,3 +20,9 @@ wheels/
 
 # Local docker compose settings (template: .env.example)
 .env
+
+.aws/
+.agents/
+.claude/
+.codex/
+.ruff_cache/
