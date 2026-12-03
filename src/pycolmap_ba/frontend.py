@@ -1,5 +1,10 @@
 """Frontend: thin wrappers around native pycolmap calls.
 
+DEPRECATED: every function here is kept for reference and compatibility only and
+will be removed in a future release. Call the individual pycolmap functions (or
+the `pycolmap_ba` functionality) directly instead of these combined wrappers.
+Each function emits a `DeprecationWarning` when called.
+
 Only the stages whose *option plumbing* is tedious live here - features and
 matching, seeding known intrinsics, writing pose priors, incremental mapping.
 Everything else is a direct pycolmap call and should stay that way: this module
@@ -29,11 +34,13 @@ Examples:
 
 from __future__ import annotations
 
+import functools
 import shutil
-from collections.abc import Sequence
+import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 import numpy as np
 import pycolmap
@@ -50,6 +57,36 @@ __all__ = [
     "seed_intrinsics",
     "write_pose_priors",
 ]
+
+
+# Deprecation marker for the frontend functions. DeprecationWarning is the
+# standard category for this; Python shows it by default only when the caller
+# is `__main__` (e.g. a notebook cell or a script), which is where these are used.
+def _deprecated(replacement: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Warn on every call to a function, naming what to use instead.
+
+    Args:
+        replacement: Short instruction for the warning, e.g. "call X directly".
+
+    Returns:
+        A decorator that wraps the function and keeps its name and docstring.
+    """
+
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:
+        message = (
+            f"pycolmap_ba.frontend.{func.__name__} is deprecated and will be "
+            f"removed in a future release; {replacement}."
+        )
+
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            # stacklevel=2 points the warning at the caller, not at this wrapper.
+            warnings.warn(message, DeprecationWarning, stacklevel=2)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 @dataclass
@@ -155,6 +192,11 @@ class MappingOptions:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+@_deprecated("delete the .db, .db-wal and .db-shm files directly")
 def remove_database(database_path: Path) -> bool:
     """Delete a COLMAP database and its SQLite side files.
 
@@ -178,6 +220,7 @@ def remove_database(database_path: Path) -> bool:
     return True
 
 
+@_deprecated("call pycolmap.extract_features and pycolmap.match_exhaustive directly")
 def extract_and_match(
     database_path: Path,
     image_path: Path,
@@ -232,6 +275,7 @@ def extract_and_match(
     )
 
 
+@_deprecated("update the cameras with pycolmap.Database directly")
 def seed_intrinsics(
     database_path: Path,
     camera: CameraIntrinsics,
@@ -263,6 +307,7 @@ def seed_intrinsics(
     return n_updated
 
 
+@_deprecated("write pycolmap.PosePrior entries with pycolmap.Database directly")
 def write_pose_priors(
     database_path: Path,
     xyz: dict[str, np.ndarray],
@@ -365,6 +410,7 @@ def _mapping_with_progress(
             )
 
 
+@_deprecated("call pycolmap.incremental_mapping directly")
 def run_mapping(
     database_path: Path,
     image_path: Path,
