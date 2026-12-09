@@ -1,6 +1,7 @@
 data/
 sandbox/
-enrich/
+examples/enrich/data
+examples/enrich/outputs/
 :memory:.ses
 
 # COLMAP's glog output, written next to whatever ran the pipeline

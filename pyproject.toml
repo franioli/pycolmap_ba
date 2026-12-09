@@ -17,8 +17,8 @@ dependencies = [
 [project.optional-dependencies]
 # Reference-cloud constraints, pre-alignment and point-cloud export.
 cloud = ["open3d>=0.19.0"]
-# Everything the enrich/ examples and notebooks need on top of the core.
-examples = ["pycolmap-ba[cloud]", "imageio>=2.37.4", "ipykernel>=7.3.0"]
+# Everything the examples/ notebooks need on top of the core.
+examples = ["pycolmap-ba[cloud]", "ipykernel>=7.3.0"]
 
 [dependency-groups]
 # Installed in the Docker image too, so the tests run there.
