@@ -609,6 +609,8 @@ def run_bundle_adjustment(
                 f"marker world    : sigma {np.asarray(markers.sigma_m)} m -> "
                 f"{np.asarray(markers.sigma_m) / tie_points_sigma_px} in tie units"
             )
+            for name in markers.marker_sigma_m or {}:
+                print(f"  marker {name:<8}: sigma {markers.world_sigma(name)} m")
         if camera_poses is not None:
             print(
                 f"camera positions: sigma {camera_poses.sigma_m} m -> "

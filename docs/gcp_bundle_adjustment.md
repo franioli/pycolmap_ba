@@ -132,6 +132,12 @@ Use anisotropic covariance where justified: GNSS height is typically 1.5–2×
 worse than horizontal, so $\operatorname{diag}(\sigma_{xy}^2,\sigma_{xy}^2,\sigma_z^2)$
 rather than isotropic.
 
+Markers of **mixed quality** get their own sigma: `MarkerConstraints(sigma_m=...,
+marker_sigma_m={"17": (0.5, 0.5, 1.0)})` keeps the default for the surveyed
+targets and loosens, per axis, a point picked in a reference point cloud. A
+marker that is over-trusted pulls the cameras and the other markers towards its
+error; with its real sigma it only contributes what it is worth.
+
 ### GSD sanity check
 
 GSD is **not** needed for weighting, but is the right tool to check that the

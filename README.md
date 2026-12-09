@@ -22,7 +22,11 @@ Or skip the local build and use Docker, with CUDA and the COLMAP GUI: see [docs/
 uv run pytest
 ```
 
-The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth: each one moves the block by a 7-DoF similarity the tie points cannot see, and checks that markers, camera pose priors or a reference cloud bring it back. [examples/synthetic_custom_bundle_adjustment.ipynb](examples/synthetic_custom_bundle_adjustment.ipynb) walks through the same setup step by step, with all three constraints in one bundle (needs the `examples` extra).
+The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth: each one moves the block by a 7-DoF similarity the tie points cannot see, and checks that markers, camera pose priors or a reference cloud bring it back. Three notebooks walk through the same setup step by step (they need the `examples` extra):
+
+- [synthetic_custom_bundle_adjustment.ipynb](examples/synthetic_custom_bundle_adjustment.ipynb): markers (with a sigma per marker and per axis) and camera poses;
+- [synthetic_reference_cloud_bundle_adjustment.ipynb](examples/synthetic_reference_cloud_bundle_adjustment.ipynb): a LiDAR / TLS reference cloud;
+- [synthetic_intrinsics_priors.ipynb](examples/synthetic_intrinsics_priors.ipynb): priors on the focal length, the principal point and `fx = fy` ([docs/intrinsics_priors.md](docs/intrinsics_priors.md)).
 
 ## Real-data examples (ENRICH)
 

@@ -12,6 +12,7 @@ from synthetic import (
     point_errors,
     project_markers,
     rmse,
+    synthesize,
 )
 
 from pycolmap_ba import MarkerConstraints, SolverOptions, run_bundle_adjustment
@@ -112,3 +113,79 @@ def test_markers_reject_non_reference_rig_cameras(solver: SolverOptions) -> None
 
     with pytest.raises(NotImplementedError, match="one camera per frame"):
         run_bundle_adjustment(rig, solver=solver, markers=markers, verbose=False)
+
+
+def test_per_marker_sigma_lets_a_bad_survey_go(
+    block: pycolmap.Reconstruction,
+    truth: pycolmap.Reconstruction,
+    solver: SolverOptions,
+) -> None:
+    """A marker surveyed 0.3 m off pulls the block unless its own sigma is loose."""
+    true_xyz = marker_positions()
+    surveyed = {**true_xyz, "M0": true_xyz["M0"] + 0.3}
+    observations = project_markers(truth, true_xyz)
+
+    def centre_rmse(marker_sigma_m: dict | None) -> float:
+        rec = pycolmap.Reconstruction(block)
+        markers = MarkerConstraints(
+            observations=observations,
+            xyz=surveyed,
+            sigma_m=0.001,
+            marker_sigma_m=marker_sigma_m,
+        )
+        run_bundle_adjustment(rec, solver=solver, markers=markers, verbose=False)
+        return camera_center_rmse(rec, camera_centres(truth))
+
+    assert centre_rmse(None) > 0.01  # the bad survey drags the block
+    assert centre_rmse({"M0": 10.0}) < 1e-3  # loose: the good markers decide
+
+
+def test_per_marker_sigma_is_per_axis(
+    block: pycolmap.Reconstruction,
+    truth: pycolmap.Reconstruction,
+    solver: SolverOptions,
+) -> None:
+    """Each world residual is whitened with its own marker's (x, y, z) sigma."""
+    true_xyz = marker_positions()
+    rng = np.random.default_rng(1)
+    surveyed = {name: xyz + rng.normal(0.0, 0.01, 3) for name, xyz in true_xyz.items()}
+    special = np.array([0.05, 0.1, 0.5])
+    markers = MarkerConstraints(
+        observations=project_markers(truth, true_xyz),
+        xyz=surveyed,
+        sigma_m=0.01,
+        marker_sigma_m={"M2": special},
+    )
+
+    result = run_bundle_adjustment(
+        block, solver=solver, markers=markers, tie_points_sigma_px=1.0, verbose=False
+    )
+
+    sigmas = {name: markers.world_sigma(name) for name in surveyed}
+    np.testing.assert_allclose(sigmas["M2"], special)
+    np.testing.assert_allclose(sigmas["M0"], [0.01, 0.01, 0.01])
+    expected = np.array([
+        (result.marker_xyz[name] - surveyed[name]) / sigmas[name] for name in surveyed
+    ])
+    np.testing.assert_allclose(
+        result.residuals("marker_world"), expected, rtol=1e-6, atol=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    ("marker_sigma_m", "match"),
+    [
+        ({"typo": 0.5}, "not in xyz"),
+        ({"M0": 0.0}, "positive"),
+        ({"M0": (0.1, 0.2)}, "scalar or"),
+    ],
+)
+def test_per_marker_sigma_rejects_nonsense(marker_sigma_m: dict, match: str) -> None:
+    """Unknown names and non-positive or malformed sigmas raise at construction."""
+    xyz = marker_positions()
+    with pytest.raises(ValueError, match=match):
+        MarkerConstraints(
+            observations=project_markers(synthesize(), xyz),
+            xyz=xyz,
+            marker_sigma_m=marker_sigma_m,
+        )

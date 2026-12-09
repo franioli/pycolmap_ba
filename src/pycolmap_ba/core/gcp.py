@@ -19,7 +19,7 @@ never do that arithmetic themselves. See `docs/gcp_bundle_adjustment.md` §4.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,9 +60,16 @@ class MarkerConstraints:
             target by hand is typically far less precise than an automatic tie
             point, so this is usually larger than `tie_points_sigma_px`.
         sigma_m: 1-sigma accuracy of the surveyed coordinates, metres. Scalar
-            or (x, y, z); height is commonly looser than planimetry. Set it to
-            what the survey actually achieved - tighter is not safer, it just
-            forces the block onto survey noise.
+            or (x, y, z) in the world axes; height is commonly looser than
+            planimetry. Set it to what the survey actually achieved - tighter is
+            not safer, it just forces the block onto survey noise. The default
+            for every marker not in `marker_sigma_m`.
+        marker_sigma_m: Per-marker override of `sigma_m`, by marker name, scalar
+            or (x, y, z). For markers of mixed quality: a surveyed target next to
+            a point picked in a point cloud, say `{"17": (0.5, 0.5, 1.0)}`. Only
+            control markers have a world prior, so it does nothing for a check
+            point. A name that is not in `xyz` raises (a typo would otherwise
+            silently keep the default).
         robust_loss_scale: Cauchy scale for the marker *image* residuals, to
             absorb mis-identified targets. None disables robustification. The
             world priors are always plain quadratic.
@@ -73,7 +80,32 @@ class MarkerConstraints:
     control_names: Sequence[str] | None = None
     sigma_px: float = 1.0
     sigma_m: float | Sequence[float] | np.ndarray = (0.02, 0.02, 0.03)
+    marker_sigma_m: Mapping[str, float | Sequence[float] | np.ndarray] | None = None
     robust_loss_scale: float | None = 2.8
+
+    def world_sigma(self, name: str) -> np.ndarray:
+        """The (x, y, z) 1-sigma of a marker's world prior, metres."""
+        overrides = self.marker_sigma_m or {}
+        sigma = overrides.get(name, self.sigma_m)
+        return np.broadcast_to(np.asarray(sigma, dtype=float), (3,)).copy()
+
+    def __post_init__(self) -> None:
+        unknown = sorted(set(self.marker_sigma_m or {}) - set(self.xyz))
+        if unknown:
+            raise ValueError(f"marker_sigma_m names markers not in xyz: {unknown}")
+        for name in [None, *(self.marker_sigma_m or {})]:
+            sigma = self.sigma_m if name is None else self.marker_sigma_m[name]
+            try:
+                values = np.broadcast_to(np.asarray(sigma, dtype=float), (3,))
+            except ValueError:
+                raise ValueError(
+                    f"sigma of {name or 'sigma_m'!r} must be a scalar or (x, y, z), "
+                    f"got {sigma!r}"
+                ) from None
+            if not np.all(np.isfinite(values) & (values > 0)):
+                raise ValueError(
+                    f"sigma of {name or 'sigma_m'!r} must be positive, got {sigma!r}"
+                )
 
 
 def add_marker_constraints(
@@ -106,7 +138,6 @@ def add_marker_constraints(
         each group can be evaluated after the solve.
     """
     image_cov = cov_in_tie_units(markers.sigma_px, tie_points_sigma_px, 2)
-    world_cov = cov_in_tie_units(markers.sigma_m, tie_points_sigma_px, 3)
 
     # Own, mutable copies: these are the parameter blocks Ceres writes into.
     marker_xyz = {name: np.array(xyz, dtype=float) for name, xyz in markers.xyz.items()}
@@ -163,6 +194,9 @@ def add_marker_constraints(
         # chol(cov^-1)^T (x - mean), i.e. the Mahalanobis distance. Use the C++
         # factor, never a Python one: a Python cost function holds the GIL and
         # serialises Ceres's multithreaded pass over the tie-point residuals.
+        world_cov = cov_in_tie_units(
+            markers.world_sigma(name), tie_points_sigma_px, 3
+        )
         cost = pyceres.factors.NormalPrior(markers.xyz[name], world_cov)
         retained.append(cost)
         world_blocks.append(problem.add_residual_block(cost, None, [marker_xyz[name]]))
