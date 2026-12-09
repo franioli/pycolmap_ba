@@ -31,7 +31,6 @@ import numpy as np
 import pycolmap
 
 from pycolmap_ba import run_bundle_adjustment
-from pycolmap_ba.frontend import FeatureOptions, extract_and_match
 
 # (extractor, matcher). LoMa matchers only accept descriptors of their own
 # extractor variant: LOMA_B128 pairs with LOMA_B128, the rest with LOMA_B.
@@ -64,16 +63,30 @@ def run_pair(
 ) -> None:
     """Extract and match one pair, printing the counts as the last stdout line."""
     device = "gpu" if use_gpu else "cpu"
-    options = FeatureOptions(
-        extractor=getattr(pycolmap.FeatureExtractorType, extractor),
-        matcher=getattr(pycolmap.FeatureMatcherType, matcher),
-        max_image_size=1600,
-        max_num_features=2048,
-        use_gpu=use_gpu,
+    extractor_type = getattr(pycolmap.FeatureExtractorType, extractor)
+    extraction_options = pycolmap.FeatureExtractionOptions(
+        type=extractor_type, max_image_size=1600
     )
+    # The feature cap lives on the extractor's own sub-options (`.sift`,
+    # `.aliked`, ...), named after the first word of the enum member.
+    family = extractor_type.name.split("_")[0].lower()
+    getattr(extraction_options, family).max_num_features = 2048
+    matching_options = pycolmap.FeatureMatchingOptions(
+        type=getattr(pycolmap.FeatureMatcherType, matcher)
+    )
+
     database_path = work_dir / f"{extractor}-{matcher}-{device}.db"
+    database_path.unlink(missing_ok=True)
+    # pycolmap overwrites `use_gpu` in the option structs from `device`, whose
+    # default (auto) means GPU in any CUDA build, so pass it explicitly.
+    dev = pycolmap.Device.cuda if use_gpu else pycolmap.Device.cpu
     start = time.perf_counter()
-    extract_and_match(database_path, image_dir, options, overwrite=True, verbose=False)
+    pycolmap.extract_features(
+        database_path, image_dir, extraction_options=extraction_options, device=dev
+    )
+    pycolmap.match_exhaustive(
+        database_path, matching_options=matching_options, device=dev
+    )
     elapsed = time.perf_counter() - start
     with pycolmap.Database.open(database_path) as db:
         print(

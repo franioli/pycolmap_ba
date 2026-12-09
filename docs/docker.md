@@ -230,9 +230,7 @@ not match that tag. To pin a new release, replace the digest in the Dockerfile
   real data.
 - **`use_gpu` is honoured.** pycolmap ignores `use_gpu` in the option structs
   and decides from its `device` argument, whose default means GPU in any CUDA
-  build. `pycolmap_ba.frontend` passes `device` explicitly, so
-  `FeatureOptions(use_gpu=False)` really runs on the CPU (and `True` fails
-  loudly without a GPU). Direct `pycolmap.extract_features` calls need
+  build. `pycolmap.extract_features` and `match_*` calls need
   `device=pycolmap.Device.cpu` on a machine without a GPU.
 - **Build memory.** The pybind11 compile is heavy. If the build is killed, lower
   `BUILD_JOBS` in `.env`.

@@ -6,9 +6,6 @@ Layers, kept apart on purpose:
   (marker/GCP observations and world priors, camera pose priors, LiDAR / TLS
   reference-surface constraints) added to COLMAP's own Ceres problem, plus the
   registration, assembly, solve, filtering and covariance around them.
-* `pycolmap_ba.frontend` - thin wrappers over native pycolmap calls, only where
-  the option plumbing is tedious. Anything not here should be called on
-  `pycolmap` directly.
 * `pycolmap_ba.geometry` - triangulation, similarity estimation, pose metrics.
 * `pycolmap_ba.georef` - bring a free reconstruction into the world frame
   (alignment from 3D point pairs, and its assessment).
@@ -20,7 +17,7 @@ The names below are re-exported for convenience; the submodules remain the
 canonical import path.
 """
 
-from . import core, frontend, geometry, georef, utils
+from . import core, geometry, georef, utils
 from .core import (
     BundleResult,
     CameraPoseConstraints,
@@ -56,7 +53,6 @@ __all__ = [
     "block_report",
     "check_cloud_compatibility",
     "core",
-    "frontend",
     "geometry",
     "georef",
     "run_bundle_adjustment",
