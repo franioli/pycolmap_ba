@@ -1,0 +1,186 @@
+"""Pseudo-observations on the intrinsics: a prior, a tied fx = fy, and the guards."""
+
+from __future__ import annotations
+
+import numpy as np
+import pycolmap
+import pytest
+
+from pycolmap_ba import (
+    IntrinsicsPriors,
+    SolverOptions,
+    block_report,
+    run_bundle_adjustment,
+)
+from pycolmap_ba.core import intrinsics_prior_table, variance_factor
+
+F = 1280.0
+
+
+def _block(fx: float = F, fy: float = F) -> pycolmap.Reconstruction:
+    """Noise-free block with an OPENCV camera, which has separate fx and fy."""
+    pycolmap.set_random_seed(0)
+    return pycolmap.synthesize_dataset(
+        pycolmap.SyntheticDatasetOptions(
+            num_rigs=1,
+            num_cameras_per_rig=1,
+            num_frames_per_rig=8,
+            num_points3D=300,
+            camera_model_id=pycolmap.CameraModelId.OPENCV,
+            camera_params=[fx, fy, 512.0, 384.0, 0.0, 0.0, 0.0, 0.0],
+        )
+    )
+
+
+def _scaled(
+    rec: pycolmap.Reconstruction, fx: float = 1.0, fy: float = 1.0
+) -> pycolmap.Reconstruction:
+    """Copy with the focal lengths scaled: a wrong calibration to start from."""
+    rec = pycolmap.Reconstruction(rec)
+    camera = next(iter(rec.cameras.values()))
+    params = np.array(camera.params)
+    params[0] *= fx
+    params[1] *= fy
+    camera.params = params
+    return rec
+
+
+def _focals(rec: pycolmap.Reconstruction) -> np.ndarray:
+    return np.array(next(iter(rec.cameras.values())).params[:2])
+
+
+def _solve(
+    rec: pycolmap.Reconstruction, priors: IntrinsicsPriors | None, **flags: bool
+) -> object:
+    flags = {"refine_focal_length": True} | flags
+    return run_bundle_adjustment(
+        rec,
+        solver=SolverOptions(**flags),
+        intrinsics=priors,
+        tie_points_sigma_px=1.0,
+        verbose=False,
+    )
+
+
+def test_tight_prior_holds_the_focal_against_the_data() -> None:
+    """A very small sigma keeps the focal at the calibration, even if it is wrong."""
+    rec = _scaled(_block(), 1.01, 1.01)
+    start = _focals(rec)
+    priors = IntrinsicsPriors.from_reconstruction(rec, sigmas={"fx": 1e-3, "fy": 1e-3})
+
+    result = _solve(rec, priors)
+
+    assert result.n_blocks["intrinsics_prior"] == 2
+    np.testing.assert_allclose(_focals(rec), start, atol=0.1)
+
+
+def test_loose_prior_lets_the_data_decide() -> None:
+    """A huge sigma is no prior: the exact data recover the true focal."""
+    rec = _scaled(_block(), 1.01, 1.01)
+    priors = IntrinsicsPriors.from_reconstruction(rec, sigmas={"fx": 1e4, "fy": 1e4})
+
+    _solve(rec, priors)
+
+    np.testing.assert_allclose(_focals(rec), [F, F], atol=0.05)
+
+
+def test_tied_focals_become_equal_even_against_the_data() -> None:
+    """The data say fy = 1300 and fx = 1280; the fx - fy observation wins."""
+    rec = _block(fx=F, fy=1300.0)
+    free = pycolmap.Reconstruction(rec)
+    _solve(free, None)
+    assert abs(np.subtract(*_focals(free))) > 15  # the data alone keep them apart
+
+    priors = IntrinsicsPriors.from_reconstruction(rec, sigma_equal_focal_px=1e-3)
+    _solve(rec, priors)
+
+    assert abs(np.subtract(*_focals(rec))) < 0.2
+
+
+def test_bookkeeping_counts_every_row() -> None:
+    """Rows are blocks of one residual each, and each is one equation."""
+    rec = _scaled(_block(), 1.002, 1.002)
+    priors = IntrinsicsPriors.from_reconstruction(
+        rec,
+        sigmas={"fx": 5.0, "fy": 5.0, "cx": 2.0, "cy": 2.0},
+        sigma_equal_focal_px=1e-3,
+    )
+
+    result = _solve(rec, priors, refine_principal_point=True)
+
+    assert result.n_blocks["intrinsics_prior"] == 5
+    assert result.residuals("intrinsics_prior").shape == (5, 1)
+    labels = [row["parameter"] for row in intrinsics_prior_table(rec, priors)]
+    assert labels == ["fx", "fy", "cx", "cy", "fx - fy"]
+
+
+@pytest.mark.skipif(
+    tuple(int(v) for v in pycolmap.__version__.split(".")[:2]) < (4, 3),
+    reason="variance_factor uses Camera.img_from_cam(points, check_cheirality), "
+    "which needs pycolmap >= 4.3",
+)
+def test_variance_factor_and_report_include_the_rows(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The rows are equations in the redundancy, and the report lists them."""
+    rec = _scaled(_block(), 1.002, 1.002)
+    priors = IntrinsicsPriors.from_reconstruction(
+        rec, sigmas={"fx": 5.0, "cx": 2.0}, sigma_equal_focal_px=1e-3
+    )
+
+    result = _solve(rec, priors, refine_principal_point=True)
+
+    vf = variance_factor(rec, result, tie_points_sigma_px=1.0)
+    assert vf.n_equations == 2 * vf.n_observations + 3
+
+    block_report(
+        rec,
+        result,
+        solver=SolverOptions(refine_focal_length=True, refine_principal_point=True),
+        tie_points_sigma_px=1.0,
+    )
+    out = capsys.readouterr().out
+    assert "intrinsics priors" in out
+    assert "fx - fy" in out
+
+
+def test_prior_values_are_a_snapshot() -> None:
+    """Changing the camera afterwards must not move the prior."""
+    rec = _block()
+    priors = IntrinsicsPriors.from_reconstruction(rec, sigmas={"fx": 1.0})
+    camera = next(iter(rec.cameras.values()))
+    params = np.array(camera.params)
+    params[0] = 999.0
+    camera.params = params
+
+    assert next(iter(priors.values.values()))[0] == F
+
+
+@pytest.mark.parametrize(
+    ("priors_kwargs", "flags", "match"),
+    [
+        ({"sigmas": {"cx": 1.0}}, {}, "refine_principal_point"),
+        ({"sigmas": {"k1": 1.0}}, {}, "refine_extra_params"),
+        (
+            {"sigmas": {"fx": 1.0}},
+            {"refine_focal_length": False},
+            "refine_focal_length",
+        ),
+        (
+            {"sigma_equal_focal_px": 1e-3},
+            {"refine_focal_length": False},
+            "refine_focal_length",
+        ),
+        ({"sigmas": {"fx": 0.0}}, {}, "positive"),
+        ({"sigmas": {"focal": 1.0}}, {}, "no camera has"),
+    ],
+)
+def test_priors_that_would_do_nothing_or_nonsense_raise(
+    priors_kwargs: dict, flags: dict, match: str
+) -> None:
+    """A prior on a frozen parameter is an error, not a silent no-op."""
+    rec = _block()
+    priors = IntrinsicsPriors.from_reconstruction(rec, **priors_kwargs)
+
+    with pytest.raises(ValueError, match=match):
+        _solve(rec, priors, **flags)

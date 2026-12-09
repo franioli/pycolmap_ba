@@ -7,6 +7,7 @@ Constraints - extra residual blocks on COLMAP's own Ceres problem:
 
 * `gcp`          - marker image observations and surveyed world coordinates
 * `camera_pose`  - GNSS / INS pose priors
+* `intrinsics`   - pseudo-observations on K (fx, fy, cx, cy, fx = fy) and distortion
 * `cloud`        - LiDAR / TLS reference-surface constraints on the tie points
 
 Solving:
@@ -47,6 +48,12 @@ from .covariance import (
     variance_factor,
 )
 from .gcp import MarkerConstraints, add_marker_constraints
+from .intrinsics import (
+    IntrinsicsPriors,
+    add_intrinsics_priors,
+    intrinsics_covariances,
+    intrinsics_prior_table,
+)
 from .ref_cloud import (
     CorrespondenceStats,
     DatumInformation,
@@ -66,12 +73,14 @@ __all__ = [
     "CloudAlignmentError",
     "CorrespondenceStats",
     "DatumInformation",
+    "IntrinsicsPriors",
     "MarkerConstraints",
     "ReferenceCloud",
     "ReferenceCloudConstraints",
     "SolverOptions",
     "VarianceFactor",
     "add_camera_pose_constraints",
+    "add_intrinsics_priors",
     "add_marker_constraints",
     "add_reference_cloud_constraints",
     "build_config",
@@ -81,6 +90,8 @@ __all__ = [
     "covs_in_tie_units",
     "datum_information",
     "estimate_covariance",
+    "intrinsics_covariances",
+    "intrinsics_prior_table",
     "marker_covariances",
     "point_covariances",
     "run_bundle_adjustment",

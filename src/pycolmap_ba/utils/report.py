@@ -26,6 +26,7 @@ import pandas as pd
 import pycolmap
 
 from ..core.covariance import std_norm, variance_factor
+from ..core.intrinsics import intrinsics_prior_table
 from ..geometry import rotation_error_deg
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
@@ -243,6 +244,9 @@ def _process_section(
                 )
             print(line)
 
+    if result.intrinsics_priors is not None:
+        _intrinsics_section(reconstruction, result, vf.sigma0)
+
     if result.correspondences is not None:
         print(f"\n  {result.correspondences.summary()}")
         # Datum observability needs the reference cloud's own covariances,
@@ -267,6 +271,46 @@ def _process_section(
 
     if result.BACovariance is not None:
         _posterior_sigma_summary(result, vf.sigma0)
+
+
+def _intrinsics_section(
+    reconstruction: pycolmap.Reconstruction, result: BundleResult, sigma0: float
+) -> None:
+    """Print each intrinsics observation: prior, estimate, and who decided it.
+
+    `delta/sigma` is the observation's own residual in sigmas. The posterior
+    sigma, when the covariance was estimated, against the prior sigma tells whether
+    the data or the prior decided the parameter: near 1, the prior; well below,
+    the data.
+
+    Args:
+        reconstruction: The adjusted block.
+        result: The solved bundle, which carries the priors and the covariance.
+        sigma0: The a-posteriori sigma, to scale the covariance.
+    """
+    covariances = result.intrinsics_covariances(sigma0=sigma0)
+    print("  intrinsics priors (native units: px, or dimensionless for distortion)")
+    print(
+        f"    {'cam':<4}{'param':<9}{'prior':>12}{'estimate':>12}{'delta':>10}"
+        f"{'delta/sigma':>13}{'sigma prior':>13}{'sigma post':>12}"
+    )
+    for row in intrinsics_prior_table(reconstruction, result.intrinsics_priors):
+        post = float("nan")
+        cov = covariances.get(row["camera_id"])
+        if cov is not None:
+            names = [n.strip() for n in row["parameter"].split(" - ")]
+            if all(n in cov.index for n in names):
+                if len(names) == 1:
+                    var = cov.loc[names[0], names[0]]
+                else:  # the difference of two parameters
+                    a, b = names
+                    var = cov.loc[a, a] + cov.loc[b, b] - 2 * cov.loc[a, b]
+                post = float(np.sqrt(max(var, 0.0)))
+        print(
+            f"    {row['camera_id']:<4}{row['parameter']:<9}{row['prior']:>12.4f}"
+            f"{row['estimate']:>12.4f}{row['delta']:>10.4f}"
+            f"{row['delta'] / row['sigma']:>13.2f}{row['sigma']:>13.4g}{post:>12.4g}"
+        )
 
 
 def _posterior_sigma_summary(result: BundleResult, sigma0: float) -> None:

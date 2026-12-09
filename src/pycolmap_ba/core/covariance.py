@@ -374,7 +374,13 @@ def variance_factor(
         reconstruction, min_track_length
     )
     if result is not None:
-        for group in ("marker_image", "marker_world", "camera_pose", "reference_cloud"):
+        for group in (
+            "marker_image",
+            "marker_world",
+            "camera_pose",
+            "intrinsics_prior",
+            "reference_cloud",
+        ):
             r = result.residuals(group)
             if r.size:
                 residual_sum_sq += float((r**2).sum())
@@ -386,6 +392,7 @@ def variance_factor(
     n_eq = (
         2 * n_obs
         + 2 * n_blocks.get("marker_image", 0)
+        + n_blocks.get("intrinsics_prior", 0)  # one observation row per block
         + 3
         * (
             n_blocks.get("marker_world", 0)

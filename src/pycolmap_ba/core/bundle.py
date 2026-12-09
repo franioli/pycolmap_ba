@@ -80,6 +80,11 @@ from .covariance import (
     variance_factor,
 )
 from .gcp import MarkerConstraints, add_marker_constraints
+from .intrinsics import (
+    IntrinsicsPriors,
+    add_intrinsics_priors,
+    intrinsics_covariances,
+)
 from .ref_cloud import (
     CorrespondenceStats,
     ReferenceCloud,
@@ -221,8 +226,9 @@ class BundleResult:
         usable: Whether Ceres considers the solution usable. A solve can stop on
             the iteration cap - not converged - and still be perfectly usable.
         n_blocks: Residual-block counts by kind - `tie_points`, `marker_image`,
-            `marker_world`, `camera_pose`, `reference_cloud` - as they were
-            *solved*, before any filtering.
+            `marker_world`, `camera_pose`, `intrinsics_prior` (one block per
+            observation row), `reference_cloud` - as they were *solved*, before
+            any filtering.
         n_filtered: Observations removed by post-solve filtering.
         BACovariance: The raw `pycolmap.BACovariance` when `covariance=True` was
             requested and the estimation succeeded, else None. Capitalised to
@@ -246,6 +252,7 @@ class BundleResult:
         prealign: What the pre-alignment did, if the guard had to invoke it.
         options: The `SolverOptions` (itself a `pycolmap.BundleAdjustmentOptions`)
             that was solved with.
+        intrinsics_priors: The `IntrinsicsPriors` that were solved with, if any.
     """
 
     reconstruction: pycolmap.Reconstruction
@@ -265,6 +272,7 @@ class BundleResult:
     compatibility: Any = None
     prealign: Any = None
     options: Any = None
+    intrinsics_priors: IntrinsicsPriors | None = None
     _variance_factor_cache: VarianceFactor | None = field(
         default=None, repr=False, compare=False
     )
@@ -370,6 +378,27 @@ class BundleResult:
         s0 = sigma0 if sigma0 is not None else self.variance_factor().sigma0
         return marker_covariances(
             self.marker_xyz, self.BACovariance, s0, scale_by_sigma0=scale_by_sigma0
+        )
+
+    def intrinsics_covariances(
+        self, *, scale_by_sigma0: bool = True, sigma0: float | None = None
+    ) -> dict[int, Any]:
+        """Self-contained wrapper on `intrinsics.intrinsics_covariances`.
+
+        Args:
+            scale_by_sigma0: Multiply by `self.variance_factor().sigma0 ** 2`.
+            sigma0: Override the internally computed sigma0.
+
+        Returns:
+            See `intrinsics.intrinsics_covariances`.
+        """
+        s0 = sigma0 if sigma0 is not None else self.variance_factor().sigma0
+        return intrinsics_covariances(
+            self.reconstruction,
+            self.BACovariance,
+            self.options,
+            s0,
+            scale_by_sigma0=scale_by_sigma0,
         )
 
     def residuals(self, group: str, *, apply_loss: bool = False) -> np.ndarray:
@@ -494,6 +523,7 @@ def run_bundle_adjustment(
     solver: SolverOptions | None = None,
     markers: MarkerConstraints | None = None,
     camera_poses: CameraPoseConstraints | None = None,
+    intrinsics: IntrinsicsPriors | None = None,
     reference_cloud: ReferenceCloud | None = None,
     reference_options: ReferenceCloudConstraints | None = None,
     filters: FilterOptions | None = None,
@@ -506,13 +536,18 @@ def run_bundle_adjustment(
 
     Every constraint is optional, so the same call covers a plain bundle, marker
     controlled georeferencing, GNSS-constrained adjustment, reference-cloud
-    (LiDAR / TLS) constrained adjustment, or any combination.
+    (LiDAR / TLS) constrained adjustment, prior information on the intrinsics, or
+    any combination.
 
     Args:
         reconstruction: Adjusted in place.
         solver: Solver and refinement settings. None uses `SolverOptions()`.
         markers: Marker observations and world coordinates. None adds neither.
         camera_poses: Prior camera poses. None leaves the cameras free.
+        intrinsics: Pseudo-observations on the camera parameters (K, distortion,
+            a tied fx = fy). They only act on parameters that `solver` lets the
+            bundle refine; a prior on a frozen one raises. They do not anchor the
+            datum.
         reference_cloud: Georeferenced LiDAR / TLS cloud to pull the tie points
             onto. Correspondences are resolved once, here; refreshing them needs
             an outer loop, so prefer `run_cloud_constrained_bundle_adjustment`
@@ -582,6 +617,10 @@ def run_bundle_adjustment(
             )
             if camera_poses.sigma_rot_deg is not None:
                 print(f"camera rotations: sigma {camera_poses.sigma_rot_deg} deg")
+        if intrinsics is not None:
+            print(f"intrinsics      : sigma {intrinsics.sigmas}")
+            if intrinsics.sigma_equal_focal_px is not None:
+                print(f"fx = fy         : sigma {intrinsics.sigma_equal_focal_px} px")
         print(f"gauge           : {gauge}")
 
     # Negative-depth points make the problem degenerate; COLMAP's own mapper
@@ -602,6 +641,7 @@ def run_bundle_adjustment(
         "marker_image": [],
         "marker_world": [],
         "camera_pose": [],
+        "intrinsics_prior": [],
         "reference_cloud": [],
     }
     correspondences: CorrespondenceStats | None = None
@@ -625,6 +665,21 @@ def run_bundle_adjustment(
     if camera_poses is not None:
         residual_blocks["camera_pose"] = add_camera_pose_constraints(
             problem, reconstruction, camera_poses, tie_points_sigma_px, retained
+        )
+
+    if intrinsics is not None:
+        in_problem = [
+            reconstruction.images[i].camera_id
+            for i in (image_ids or reconstruction.reg_image_ids())
+        ]
+        residual_blocks["intrinsics_prior"] = add_intrinsics_priors(
+            problem,
+            reconstruction,
+            intrinsics,
+            options,
+            tie_points_sigma_px,
+            retained,
+            camera_ids=in_problem,
         )
 
     if reference_cloud is not None:
@@ -656,6 +711,7 @@ def run_bundle_adjustment(
             f"({n_blocks['marker_image']} marker image, "
             f"{n_blocks['marker_world']} marker world, "
             f"{n_blocks['camera_pose']} camera pose, "
+            f"{n_blocks['intrinsics_prior']} intrinsics prior, "
             f"{n_blocks['reference_cloud']} reference cloud)"
         )
 
@@ -704,4 +760,5 @@ def run_bundle_adjustment(
         retained=retained,
         gauge=gauge,
         options=options,
+        intrinsics_priors=intrinsics,
     )
