@@ -202,7 +202,8 @@ def _process_section(
     for kind, n in result.n_blocks.items():
         print(f"    {kind:<17}{n:,}")
     if result.n_filtered:
-        print(f"    filtered removed {result.n_filtered:,}")
+        passes = f"  (per pass {result.filter_passes})" if result.filter_passes else ""
+        print(f"    filtered removed {result.n_filtered:,}{passes}")
 
     # Apportioned by observation-equation count: the exact split needs the
     # full redundancy-matrix diagonal, which is not computed here - printed

@@ -229,7 +229,10 @@ class BundleResult:
             `marker_world`, `camera_pose`, `intrinsics_prior` (one block per
             observation row), `reference_cloud` - as they were *solved*, before
             any filtering.
-        n_filtered: Observations removed by post-solve filtering.
+        n_filtered: Observations removed by post-solve filtering, over all passes.
+        filter_passes: Observations removed in each solve + filter pass when
+            `max_passes` > 1, empty for a single pass. The last entry is 0 when
+            the loop converged.
         BACovariance: The raw `pycolmap.BACovariance` when `covariance=True` was
             requested and the estimation succeeded, else None. Capitalised to
             match the pycolmap type it holds and stay visually distinct from
@@ -262,6 +265,7 @@ class BundleResult:
     usable: bool = False
     n_blocks: dict[str, int] = field(default_factory=dict)
     n_filtered: int = 0
+    filter_passes: list[int] = field(default_factory=list)
     BACovariance: Any = None
     correspondences: CorrespondenceStats | None = None
     passes: list[dict[str, Any]] = field(default_factory=list)
@@ -517,7 +521,7 @@ def _solve_to_convergence(
     return summary, False
 
 
-def run_bundle_adjustment(
+def _run_bundle_adjustment_once(
     reconstruction: pycolmap.Reconstruction,
     *,
     solver: SolverOptions | None = None,
@@ -532,45 +536,7 @@ def run_bundle_adjustment(
     covariance: bool = False,
     verbose: bool = True,
 ) -> BundleResult:
-    """Assemble and solve a bundle adjustment with optional extra constraints.
-
-    Every constraint is optional, so the same call covers a plain bundle, marker
-    controlled georeferencing, GNSS-constrained adjustment, reference-cloud
-    (LiDAR / TLS) constrained adjustment, prior information on the intrinsics, or
-    any combination.
-
-    Args:
-        reconstruction: Adjusted in place.
-        solver: Solver and refinement settings. None uses `SolverOptions()`.
-        markers: Marker observations and world coordinates. None adds neither.
-        camera_poses: Prior camera poses. None leaves the cameras free.
-        intrinsics: Pseudo-observations on the camera parameters (K, distortion,
-            a tied fx = fy). They only act on parameters that `solver` lets the
-            bundle refine; a prior on a frozen one raises. They do not anchor the
-            datum.
-        reference_cloud: Georeferenced LiDAR / TLS cloud to pull the tie points
-            onto. Correspondences are resolved once, here; refreshing them needs
-            an outer loop, so prefer `run_cloud_constrained_bundle_adjustment`
-            unless the block is already well aligned.
-        reference_options: Gates for the above. None uses the defaults, which
-            only matters when `reference_cloud` is given.
-        filters: Post-solve filtering. None skips it.
-        tie_points_sigma_px: Assumed 1-sigma of the tie-point observations,
-            pixels. All other sigmas are expressed relative to this.
-        image_ids: Restrict the adjustment to these images.
-        covariance: Also estimate posterior covariances (see
-            `estimate_covariance`; may return None).
-        verbose: Print the weighting summary, block counts and progress.
-
-    Returns:
-        A `BundleResult` with the adjusted marker coordinates and diagnostics.
-
-    Raises:
-        AssertionError: If the assembled problem does not contain exactly the
-            expected number of residual blocks. This catches the classic failure
-            of building a second adjuster, which silently orphans every block
-            added here and leaves the solve running on tie points alone.
-    """
+    """One solve, then the filters. See `run_bundle_adjustment`."""
     # `SolverOptions` is itself a `pycolmap.BundleAdjustmentOptions`, so this is
     # what gets solved - no separate translation step.
     options = solver = solver or SolverOptions()
@@ -764,3 +730,112 @@ def run_bundle_adjustment(
         options=options,
         intrinsics_priors=intrinsics,
     )
+
+
+def run_bundle_adjustment(
+    reconstruction: pycolmap.Reconstruction,
+    *,
+    solver: SolverOptions | None = None,
+    markers: MarkerConstraints | None = None,
+    camera_poses: CameraPoseConstraints | None = None,
+    intrinsics: IntrinsicsPriors | None = None,
+    reference_cloud: ReferenceCloud | None = None,
+    reference_options: ReferenceCloudConstraints | None = None,
+    filters: FilterOptions | None = None,
+    max_passes: int = 1,
+    tie_points_sigma_px: float = 0.5,
+    image_ids: Sequence[int] | None = None,
+    covariance: bool = False,
+    verbose: bool = True,
+) -> BundleResult:
+    """Assemble and solve a bundle adjustment with optional extra constraints.
+
+    Every constraint is optional, so the same call covers a plain bundle, marker
+    controlled georeferencing, GNSS-constrained adjustment, reference-cloud
+    (LiDAR / TLS) constrained adjustment, prior information on the intrinsics, or
+    any combination.
+
+    Args:
+        reconstruction: Adjusted in place.
+        solver: Solver and refinement settings. None uses `SolverOptions()`.
+        markers: Marker observations and world coordinates. None adds neither.
+        camera_poses: Prior camera poses. None leaves the cameras free.
+        intrinsics: Pseudo-observations on the camera parameters (K, distortion,
+            a tied fx = fy). They only act on parameters that `solver` lets the
+            bundle refine; a prior on a frozen one raises. They do not anchor the
+            datum.
+        reference_cloud: Georeferenced LiDAR / TLS cloud to pull the tie points
+            onto. Correspondences are resolved once, here; refreshing them needs
+            an outer loop, so prefer `run_cloud_constrained_bundle_adjustment`
+            unless the block is already well aligned.
+        reference_options: Gates for the above. None uses the defaults, which
+            only matters when `reference_cloud` is given.
+        filters: Post-solve filtering. None skips it.
+        max_passes: With `filters`, solve and filter again while the filters still
+            remove observations, at most this many times. A single solve is
+            followed by removing the points that fit badly, so the poses and
+            intrinsics it returns were estimated *with* those points; solving
+            again fixes that, and the loop stops by itself when a pass removes
+            nothing (usually the third). 1 keeps the single solve + filter.
+            `covariance=True` then costs one more solve on the final points.
+        tie_points_sigma_px: Assumed 1-sigma of the tie-point observations,
+            pixels. All other sigmas are expressed relative to this.
+        image_ids: Restrict the adjustment to these images.
+        covariance: Also estimate posterior covariances (see
+            `estimate_covariance`; may return None).
+        verbose: Print the weighting summary, block counts and progress.
+
+    Returns:
+        A `BundleResult` with the adjusted marker coordinates and diagnostics.
+
+    Raises:
+        ValueError: `max_passes` is below 1.
+        AssertionError: If the assembled problem does not contain exactly the
+            expected number of residual blocks. This catches the classic failure
+            of building a second adjuster, which silently orphans every block
+            added here and leaves the solve running on tie points alone.
+    """
+    if max_passes < 1:
+        raise ValueError(f"max_passes must be at least 1, got {max_passes}")
+    arguments = {
+        "solver": solver,
+        "markers": markers,
+        "camera_poses": camera_poses,
+        "intrinsics": intrinsics,
+        "reference_cloud": reference_cloud,
+        "reference_options": reference_options,
+        "tie_points_sigma_px": tie_points_sigma_px,
+        "image_ids": image_ids,
+    }
+    if filters is None or max_passes == 1:
+        return _run_bundle_adjustment_once(
+            reconstruction,
+            filters=filters,
+            covariance=covariance,
+            verbose=verbose,
+            **arguments,
+        )
+
+    removed: list[int] = []
+    for k in range(max_passes):
+        result = _run_bundle_adjustment_once(
+            reconstruction,
+            filters=filters,
+            covariance=False,
+            verbose=verbose and k == 0,
+            **arguments,
+        )
+        removed.append(result.n_filtered)
+        if verbose:
+            print(f"  pass {k + 1}: filters removed {result.n_filtered} observations")
+        if result.n_filtered == 0:
+            break
+    if covariance:
+        # The covariance belongs to the problem that was solved, so it is taken
+        # on a last solve of the final points; they are already converged.
+        result = _run_bundle_adjustment_once(
+            reconstruction, filters=None, covariance=True, verbose=False, **arguments
+        )
+    result.n_filtered = sum(removed)
+    result.filter_passes = removed
+    return result
