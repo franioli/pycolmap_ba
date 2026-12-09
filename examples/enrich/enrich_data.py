@@ -1,18 +1,20 @@
 """Quick loader for the ENRICH synthetic datasets (Aerial, Square, Statue).
 
-ENRICH: https://doi.org/10.17632/md7f7c5pzn (Marelli et al.). The data is not
-part of this repository: `download()` fetches it from the official Mendeley
-record. `load()` returns three plain dataframes - images, GCPs, image marks -
-to unpack in a notebook:
+ENRICH: https://doi.org/10.17632/md7f7c5pzn (Marelli et al.).
+
+The data is large (Aerial 3.8 GB, Square 8.9 GB, Statue 11.7 GB) and is not
+downloaded automatically. Get `ENRICH-<name>.zip` from the project page above
+(or https://board.unimib.it/datasets/md7f7c5pzn/1) and unzip it into `data_dir`
+(default: `examples/enrich/data/`) so that this exists:
+
+    examples/enrich/data/ENRICH-Statue/cameras.csv   (+ images/, gcp_list.csv, ...)
+
+A symlink to an existing copy works too. Then:
 
     cfg = EnrichConfig(dataset="ENRICH-Statue", cameras=["Camera1", "Camera2"])
-    data = load(cfg)  # downloads first if needed
+    data = load(cfg)  # three plain dataframes: images, gcps, marks
 """
 
-import hashlib
-import json
-import urllib.request
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,10 +22,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-MENDELEY_API = "https://data.mendeley.com/public-api/datasets/md7f7c5pzn"
 PROJECT_PAGE = "https://doi.org/10.17632/md7f7c5pzn"
-
-HEADERS = {"User-Agent": "pycolmap-ba-enrich-loader"}
 
 # Blender cameras look down -Z with +Y up; COLMAP uses +Z forward, +Y down.
 BLENDER_TO_OPENCV = np.diag([1.0, -1.0, -1.0])
@@ -67,69 +66,21 @@ class EnrichData:
     marks: pd.DataFrame
 
 
-def download(cfg: EnrichConfig) -> Path:
-    """Download and unpack `cfg.dataset` into `cfg.data_dir` unless already there.
-
-    The depth maps and the 3D mesh are skipped (not needed for bundle adjustment).
-    """
+def dataset_root(cfg: EnrichConfig) -> Path:
+    """Folder of `cfg.dataset`, or an error telling the user how to get it."""
     root = cfg.data_dir / cfg.dataset
-    if (root / "cameras.csv").exists():
-        return root
-
-    manual = (
-        f"Download {cfg.dataset}.zip from {PROJECT_PAGE} and unpack it so that "
-        f"{root}/cameras.csv exists (a symlink to an existing copy also works)."
-    )
-    try:
-        req = urllib.request.Request(
-            f"{MENDELEY_API}/files?folder_id=root&version=1", headers=HEADERS
+    if not (root / "cameras.csv").exists():
+        raise FileNotFoundError(
+            f"{root}/cameras.csv not found. Download {cfg.dataset}.zip from "
+            f"{PROJECT_PAGE} and unzip it into {cfg.data_dir}/ so that the folder "
+            f"{cfg.dataset}/ sits there (or symlink an existing copy)."
         )
-        with urllib.request.urlopen(req) as r:
-            files = {f["filename"]: f for f in json.load(r)}
-        info = files[f"{cfg.dataset}.zip"]
-    except Exception as e:
-        raise RuntimeError(f"Could not query the ENRICH record ({e}). {manual}") from e
-
-    cfg.data_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = cfg.data_dir / f"{cfg.dataset}.zip"
-    sha, size = hashlib.sha256(), info["size"]
-    print(f"Downloading {cfg.dataset}.zip ({size / 1e9:.1f} GB) ...")
-    try:
-        req = urllib.request.Request(
-            info["content_details"]["download_url"], headers=HEADERS
-        )
-        with urllib.request.urlopen(req) as r, open(zip_path, "wb") as out:
-            while chunk := r.read(1 << 22):
-                out.write(chunk)
-                sha.update(chunk)
-    except Exception as e:
-        zip_path.unlink(missing_ok=True)
-        raise RuntimeError(f"Download failed ({e}). {manual}") from e
-    if sha.hexdigest() != info["content_details"]["sha256_hash"]:
-        zip_path.unlink()
-        raise RuntimeError(f"Checksum mismatch for {zip_path.name}. {manual}")
-
-    with zipfile.ZipFile(zip_path) as z:
-        names = [n for n in z.namelist() if not n.endswith("/")]
-        # The archive may or may not have a top-level folder.
-        prefix = next(n for n in names if n.endswith("cameras.csv"))[
-            : -len("cameras.csv")
-        ]
-        for n in names:
-            rel = n[len(prefix) :]
-            if not n.startswith(prefix) or rel.split("/")[0] in ("depth", "3D"):
-                continue
-            target = root / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(n) as src, open(target, "wb") as dst:
-                dst.write(src.read())
-    zip_path.unlink()
     return root
 
 
 def load(cfg: EnrichConfig) -> EnrichData:
     """Read cameras, GCPs and GCP image marks of the (sub-)dataset in `cfg`."""
-    root = download(cfg)
+    root = dataset_root(cfg)
 
     cams = pd.read_csv(root / "cameras.csv")
     images = pd.DataFrame(

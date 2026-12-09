@@ -31,7 +31,7 @@ The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth:
 - [enrich_aerial_gcp_ba.ipynb](examples/enrich/enrich_aerial_gcp_ba.ipynb): aerial nadir block, metres.
 - [enrich_statue_gcp_ba.ipynb](examples/enrich/enrich_statue_gcp_ba.ipynb): close-range statue, millimetres.
 
-[enrich_data.py](examples/enrich/enrich_data.py) is a small loader returning plain dataframes. The data is not in the repo: `load()` tries to download it from the official record into `examples/enrich/data/`. If that fails, download `ENRICH-Aerial.zip` / `ENRICH-Statue.zip` from the project page, unpack them there (or symlink an existing copy to `examples/enrich/data`), and the loader finds them.
+[enrich_data.py](examples/enrich/enrich_data.py) is a small loader returning plain dataframes. The data is not in the repo and is not downloaded automatically (Aerial 3.8 GB, Statue 11.7 GB, Square 8.9 GB): download `ENRICH-Aerial.zip` / `ENRICH-Statue.zip` from the [project page](https://board.unimib.it/datasets/md7f7c5pzn/1) and unzip them into `examples/enrich/data/`, so that `examples/enrich/data/ENRICH-Statue/cameras.csv` exists (or symlink an existing copy there).
 
 ## Docs
 
