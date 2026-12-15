@@ -219,23 +219,25 @@ def run_cloud_constrained_bundle_adjustment(
         fraction = changed / max(len(involved), 1)
         elapsed = time.perf_counter() - started
 
-        records.append({
-            "pass": index,
-            "max_dist": options.max_dist,
-            "n_used": len(current),
-            "changed": changed,
-            "changed_fraction": fraction,
-            # To the local plane, not to the nearest sample: the sample
-            # distance has a floor of half the point spacing and barely
-            # moves, so it would hide whether the block is converging.
-            "median_surface_distance": (
-                float(np.median(stats.surface_distances))
-                if stats is not None and stats.n_used
-                else float("nan")
-            ),
-            "converged": result.converged,
-            "seconds": elapsed,
-        })
+        records.append(
+            {
+                "pass": index,
+                "max_dist": options.max_dist,
+                "n_used": len(current),
+                "changed": changed,
+                "changed_fraction": fraction,
+                # To the local plane, not to the nearest sample: the sample
+                # distance has a floor of half the point spacing and barely
+                # moves, so it would hide whether the block is converging.
+                "median_surface_distance": (
+                    float(np.median(stats.surface_distances))
+                    if stats is not None and stats.n_used
+                    else float("nan")
+                ),
+                "converged": result.converged,
+                "seconds": elapsed,
+            }
+        )
         if verbose:
             print(
                 f"  pass {index}: {len(current):,} constrained at "

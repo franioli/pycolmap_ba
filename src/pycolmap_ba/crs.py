@@ -123,7 +123,7 @@ def _looks_projected(xyz: np.ndarray) -> bool:
     return bool(np.all((e > 1.5e5) & (e < 9e5) & (n > 1e5) & (n < 1e7)))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class ReferenceSystem:
     """A CRS and the internal metric frame the bundle runs in.
 
@@ -309,6 +309,18 @@ class ReferenceSystem:
         return umeyama(internal, ecef)
 
     # ---- information and checks ---------------------------------------------
+
+    def __repr__(self) -> str:
+        if self.crs is None:
+            return f"ReferenceSystem(local, shift {self.origin})"
+        lon, lat, h = self.origin
+        return (
+            f"ReferenceSystem({self.crs.name!r}, ENU origin lon {lon:.4f}, "
+            f"lat {lat:.4f}, h {h:.0f} m)"
+        )
+
+    def __str__(self) -> str:
+        return self.summary()
 
     def summary(self) -> str:
         """One-paragraph description: CRS, origin, projection scale, convergence."""

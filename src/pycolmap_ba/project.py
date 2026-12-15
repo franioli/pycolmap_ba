@@ -47,6 +47,7 @@ from .core import (
     IntrinsicsPriors,
     MarkerConstraints,
 )
+from .core.formatting import fmt_sigma, fmt_xyz
 from .crs import ReferenceSystem
 from .geometry import triangulate_points
 from .georef import align_to_points, assess_alignment
@@ -105,7 +106,7 @@ def _positive(value: Any, label: str) -> float | None:
     return value
 
 
-@dataclass
+@dataclass(repr=False)
 class Image:
     """An image of the project: where it was taken and how well that is known.
 
@@ -151,8 +152,26 @@ class Image:
                 raise ValueError(f"{label}: rotation must be a quaternion (x, y, z, w)")
             self.rotation = tuple(float(v) for v in quat / np.linalg.norm(quat))
 
+    def _row(self) -> str:
+        position = "no position" if self.xyz is None else fmt_xyz(self.xyz)
+        sigma = (
+            "" if self.sigma_xyz is None else f"  sigma {fmt_sigma(self.sigma_xyz)} m"
+        )
+        if self.rotation is not None:
+            sigma += "  attitude"
+            if self.sigma_rot_deg is not None:
+                sigma += f" sigma {self.sigma_rot_deg:g} deg"
+        sensor = "" if self.sensor is None else f"  sensor {self.sensor}"
+        return f"{position}{sigma}{sensor}"
 
-@dataclass
+    def __str__(self) -> str:
+        return f"{self.name}  {self._row()}"
+
+    def __repr__(self) -> str:
+        return f"<Image {self}>"
+
+
+@dataclass(repr=False)
 class Marker:
     """A marker: surveyed coordinates, image coordinates and their accuracies.
 
@@ -196,8 +215,24 @@ class Marker:
             raise ValueError(f"{label}: marked in {len(uv)} image(s), need at least 2")
         self.uv = uv
 
+    def _row(self) -> str:
+        kind = "check  " if self.check else "control"
+        sigma = (
+            "" if self.sigma_xyz is None else f"  sigma {fmt_sigma(self.sigma_xyz)} m"
+        )
+        marks = f"{len(self.uv)} marks"
+        if self.sigma_uv is not None:
+            marks += f" (sigma {self.sigma_uv:g} px)"
+        return f"{kind}  {fmt_xyz(self.xyz)}{sigma}  {marks}"
 
-@dataclass
+    def __str__(self) -> str:
+        return f"{self.name}  {self._row()}"
+
+    def __repr__(self) -> str:
+        return f"<Marker {self}>"
+
+
+@dataclass(repr=False)
 class Sensor:
     """A camera (a physical sensor with its lens) and the accuracy of its calibration.
 
@@ -227,8 +262,21 @@ class Sensor:
             self.sigma_equal_focal_px, f"sensor {self.name!r} sigma_equal_focal_px"
         )
 
+    def _row(self) -> str:
+        sigmas = ", ".join(f"{k} {v:g}" for k, v in self.sigmas.items()) or "no sigmas"
+        tie = ""
+        if self.sigma_equal_focal_px is not None:
+            tie = f"; fx = fy sigma {self.sigma_equal_focal_px:g}"
+        return f"sigma {sigmas}{tie} px"
 
-@dataclass
+    def __str__(self) -> str:
+        return f"{self.name}  {self._row()}"
+
+    def __repr__(self) -> str:
+        return f"<Sensor {self}>"
+
+
+@dataclass(repr=False)
 class Project:
     """The data of one survey epoch.
 
@@ -426,6 +474,49 @@ class Project:
             self.reference_system = ReferenceSystem.from_crs(
                 self.reference_system, xyz=points, verbose=False
             )
+
+    # ---- display ------------------------------------------------------------
+
+    def __repr__(self) -> str:
+        n_check = len(self.check_names)
+        return (
+            f"Project({self.name!r}: {len(self.images)} images, "
+            f"{len(self.markers)} markers ({n_check} check), "
+            f"{len(self.sensors)} sensors)"
+        )
+
+    def __str__(self) -> str:
+        """A readable summary: the reference system, the paths and every item."""
+        rs = self.reference_system
+        epoch = "" if self.epoch is None else f"  ({self.epoch:%Y-%m-%d %H:%M %z})"
+        lines = [f"Project {self.name}{epoch}"]
+        if isinstance(rs, str):
+            lines.append(
+                f"  reference system  {rs} (set up when the first data is added)"
+            )
+        else:
+            first, *rest = rs.summary().splitlines()
+            lines.append(f"  reference system  {first}")
+            lines += [f"  {line}" for line in rest]
+        lines += [
+            f"  image_dir         {self.image_dir}",
+            f"  database          {self.database}",
+            f"  output            {self.output}",
+        ]
+        for title, items in (
+            (f"images ({len(self.images)})", self.images),
+            (
+                f"markers ({len(self.markers)}: {len(self.control_names)} control, "
+                f"{len(self.check_names)} check)",
+                self.markers,
+            ),
+            (f"sensors ({len(self.sensors)})", self.sensors),
+        ):
+            if items:
+                width = max(len(item.name) for item in items)
+                lines.append(f"  {title}")
+                lines += [f"    {item.name:<{width}}  {item._row()}" for item in items]
+        return "\n".join(lines)
 
     # ---- persistence --------------------------------------------------------
 

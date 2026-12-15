@@ -40,7 +40,7 @@ __all__ = [
 ]
 
 
-@dataclass
+@dataclass(repr=False)
 class IntrinsicsPriors:
     """Pseudo-observations on camera parameters, in native units.
 
@@ -76,6 +76,28 @@ class IntrinsicsPriors:
     sigma_equal_focal_px: float | None = None
     camera_sigmas: Mapping[int, Mapping[str, float]] | None = None
     camera_sigma_equal_focal_px: Mapping[int, float] | None = None
+
+    def __repr__(self) -> str:
+        return f"IntrinsicsPriors({len(self.values)} cameras)"
+
+    def __str__(self) -> str:
+        """A readable summary: the cameras, then the sigmas that apply to each."""
+        tie = (
+            "none"
+            if self.sigma_equal_focal_px is None
+            else f"{self.sigma_equal_focal_px:g} px"
+        )
+        lines = [
+            f"IntrinsicsPriors: {len(self.values)} cameras",
+            f"  default sigma: {self.sigmas or 'none'}; fx = fy tie {tie}",
+        ]
+        for camera_id in self.values:
+            equal = self.equal_focal_sigma_of(camera_id)
+            lines.append(
+                f"  camera {camera_id}: sigma {self.sigmas_of(camera_id) or 'none'}"
+                + ("" if equal is None else f"; fx = fy {equal:g} px")
+            )
+        return "\n".join(lines)
 
     def __post_init__(self) -> None:
         ids = set(self.camera_sigmas or {}) | set(

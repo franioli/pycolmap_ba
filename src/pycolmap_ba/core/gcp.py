@@ -30,6 +30,7 @@ import pycolmap
 from pycolmap import cost_functions
 
 from .covariance import cov_in_tie_units
+from .formatting import fmt_sigma, overrides
 
 __all__ = [
     "MarkerConstraints",
@@ -37,7 +38,7 @@ __all__ = [
 ]
 
 
-@dataclass
+@dataclass(repr=False)
 class MarkerConstraints:
     """Marker (GCP / check point) observations and world coordinates.
 
@@ -86,6 +87,40 @@ class MarkerConstraints:
     marker_sigma_m: Mapping[str, float | Sequence[float] | np.ndarray] | None = None
     robust_loss_scale: float | None = 2.8
     marker_sigma_px: Mapping[str, float] | None = None
+
+    def __repr__(self) -> str:
+        marks = len(self.observations)
+        control = (
+            len(self.xyz) if self.control_names is None else len(self.control_names)
+        )
+        return (
+            f"MarkerConstraints({len(self.xyz)} markers, {control} control, "
+            f"{marks} marks)"
+        )
+
+    def __str__(self) -> str:
+        """A readable summary: counts, the default sigmas and the overrides."""
+        control = (
+            list(self.xyz) if self.control_names is None else list(self.control_names)
+        )
+        check = [n for n in self.xyz if n not in control]
+        loss = (
+            "none"
+            if self.robust_loss_scale is None
+            else f"Cauchy {self.robust_loss_scale:g}"
+        )
+        return "\n".join(
+            [
+                f"MarkerConstraints: {len(self.xyz)} markers, "
+                f"{len(self.observations)} marks",
+                f"  control ({len(control)}): {', '.join(map(str, control)) or '-'}",
+                f"  check   ({len(check)}): {', '.join(map(str, check)) or '-'}",
+                f"  default sigma: world {fmt_sigma(self.sigma_m)} m, "
+                f"image {self.sigma_px:g} px; image loss {loss}",
+                "  per-marker sigma: "
+                + overrides(world=self.marker_sigma_m, image=self.marker_sigma_px),
+            ]
+        )
 
     def image_sigma(self, name: str) -> float:
         """The 1-sigma of a marker's image measurements, pixels."""

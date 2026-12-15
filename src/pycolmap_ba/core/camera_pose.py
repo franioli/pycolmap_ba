@@ -29,6 +29,7 @@ import pycolmap
 from pycolmap import cost_functions
 
 from .covariance import cov_in_tie_units
+from .formatting import fmt_sigma, overrides
 
 __all__ = [
     "CameraPoseConstraints",
@@ -36,7 +37,7 @@ __all__ = [
 ]
 
 
-@dataclass
+@dataclass(repr=False)
 class CameraPoseConstraints:
     """Prior poses for the cameras, typically GNSS or GNSS/INS.
 
@@ -73,6 +74,34 @@ class CameraPoseConstraints:
     robust_loss_scale: float | None = None
     image_sigma_m: Mapping[str, float | Sequence[float] | np.ndarray] | None = None
     image_sigma_rot_deg: Mapping[str, float] | None = None
+
+    def __repr__(self) -> str:
+        n_pose = len(self.cam_from_world or {})
+        return (
+            f"CameraPoseConstraints({len(self.positions)} positions, "
+            f"{n_pose} attitudes)"
+        )
+
+    def __str__(self) -> str:
+        """A readable summary: counts, the default sigmas and the overrides."""
+        attitude = (
+            "none" if self.sigma_rot_deg is None else f"{self.sigma_rot_deg:g} deg"
+        )
+        loss = (
+            "none"
+            if self.robust_loss_scale is None
+            else f"Cauchy {self.robust_loss_scale:g}"
+        )
+        n_pose = len(self.cam_from_world or {})
+        lines = [
+            f"CameraPoseConstraints: {len(self.positions)} positions, "
+            f"{n_pose} attitude priors",
+            f"  default sigma: position {fmt_sigma(self.sigma_m)} m, "
+            f"attitude {attitude}; loss {loss}",
+            "  per-image sigma: "
+            + overrides(position=self.image_sigma_m, attitude=self.image_sigma_rot_deg),
+        ]
+        return "\n".join(lines)
 
     def position_sigma(self, name: str) -> np.ndarray:
         """The (x, y, z) 1-sigma of an image's position prior, metres."""

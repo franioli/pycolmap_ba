@@ -93,7 +93,7 @@ __all__ = [
 _CHUNK = 250_000
 
 
-@dataclass
+@dataclass(repr=False)
 class ReferenceCloud:
     """A reference cloud with its per-point local surface distribution.
 
@@ -141,6 +141,13 @@ class ReferenceCloud:
 
     def __len__(self) -> int:
         return int(self.points.shape[0])
+
+    def __repr__(self) -> str:
+        return (
+            f"ReferenceCloud({len(self)} points, patch radius "
+            f"{self.patch_radius:.3g} m, sigma_ref {self.sigma_ref:g} m, "
+            f"sigma_slack {self.sigma_slack:g} m)"
+        )
 
     @property
     def normals(self) -> np.ndarray:

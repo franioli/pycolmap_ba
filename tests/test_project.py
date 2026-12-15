@@ -369,3 +369,52 @@ def test_sensors_link_images_to_cameras(tmp_path) -> None:
 
     saved = Project.load(project.save())
     assert saved.sensors == project.sensors and saved.images == project.images
+
+
+def test_project_prints_a_readable_summary(tmp_path) -> None:
+    """`str` lists the data; `repr` is one line."""
+    project = _project(synthesize(), tmp_path, ReferenceSystem.local())
+    project.add_sensors([Sensor("cam", {"fx": 40.0}, sigma_equal_focal_px=1e-3)])
+    text = str(project)
+    for part in (
+        "Project synthetic",
+        "images (8)",
+        "markers (6: 5 control, 1 check)",
+        "M0  check",
+        "sigma (0.02, 0.02, 0.05) m",
+        "sensors (1)",
+        "fx 40",
+    ):
+        assert part in text, part
+    assert "\n" not in repr(project) and "8 images, 6 markers (1 check)" in repr(
+        project
+    )
+    assert "set up when the first data" in str(
+        Project("EPSG:7791", tmp_path, tmp_path, tmp_path)
+    )
+
+
+def test_input_objects_print_readably(tmp_path) -> None:
+    """Items, constraints and the reference system have a short repr and a summary."""
+    rs = ReferenceSystem.from_crs("EPSG:7791", origin=ORIGIN, verbose=False)
+    assert "RDN2008 / UTM zone 32N" in repr(rs) and "\n" not in repr(rs)
+    assert "grid scale" in str(rs)
+
+    project = _project(synthesize(), tmp_path, ReferenceSystem.local())
+    marker, image = project.markers[1], project.images[0]  # M1 has its own sigma
+    assert str(marker).startswith("M1  control  xyz ")
+    assert "sigma (0.02, 0.02, 0.05) m" in str(marker)
+    assert repr(marker).startswith("<Marker M1 ") and repr(image).startswith("<Image ")
+    assert "sigma 0.05 m" in str(image)
+    assert str(Sensor("cam", {"fx": 40.0}, 1e-3)) == (
+        "cam  sigma fx 40; fx = fy sigma 0.001 px"
+    )
+
+    markers = build_marker_constraints(project, sigma_m=0.1, sigma_px=1.0)
+    text = str(markers)
+    assert "6 markers" in text and "check   (1): M0" in text
+    assert "per-marker sigma: 1 world, 1 image" in text
+    assert repr(markers).startswith("MarkerConstraints(6 markers, 5 control, ")
+    poses = build_camera_pose_constraints(project, sigma_m=0.2)
+    assert repr(poses) == "CameraPoseConstraints(8 positions, 0 attitudes)"
+    assert "per-image sigma: 8 position" in str(poses)
