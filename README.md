@@ -74,3 +74,4 @@ Design plans, kept apart from the docs; each says whether it is implemented.
 
 - [Pre-alignment and reporting](plans/prealign_compatibility_and_report.md)
 - [Plain objects as core inputs](plans/core_inputs.md)
+- [A better package name](plans/package_name.md)
