@@ -17,7 +17,6 @@ from synthetic import (
     synthesize,
 )
 
-pytest.importorskip("pyproj")
 from pycolmap_ba.collimation import markers_from_collimation  # noqa: E402
 from pycolmap_ba.crs import ReferenceSystem  # noqa: E402
 from pycolmap_ba.project import (  # noqa: E402

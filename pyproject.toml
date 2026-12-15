@@ -5,22 +5,20 @@ description = "Custom bundle adjustment (GCPs, pose priors) on top of pycolmap."
 requires-python = ">=3.12,<3.15"
 
 dependencies = [
-    "enlighten>=1.12",
     "numpy>=2.0",
     "pandas>=3.0.5",
     "pyceres>=2.6",
     "pycolmap>=4.2.0.dev0",
+    "pyproj>=3.8.0",
     "matplotlib>=3.11.1",
     "opencv-python-headless>=5.0.0.93",
 ]
 
 [project.optional-dependencies]
-# Reference-cloud constraints, pre-alignment and point-cloud export.
+# Reference-cloud constraints, pre-alignment and point-cloud export (~1 GB).
 cloud = ["open3d>=0.19.0"]
-# Reference systems (`pycolmap_ba.crs`).
-geo = ["pyproj>=3.8.0"]
 # Everything the examples/ notebooks need on top of the core.
-examples = ["pycolmap-ba[cloud,geo]", "ipykernel>=7.3.0"]
+examples = ["pycolmap-ba[cloud]", "ipykernel>=7.3.0"]
 
 [dependency-groups]
 # Installed in the Docker image too, so the tests run there.

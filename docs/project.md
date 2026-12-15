@@ -8,8 +8,6 @@ run anything. The processing steps are plain functions that take it
 the core (`run_bundle_adjustment`, `MarkerConstraints`, ...) works on plain data and
 never needs a `Project`.
 
-Needs the `geo` extra (pyproj): `pip install pycolmap-ba[geo]`.
-
 ## The pieces
 
 | | |

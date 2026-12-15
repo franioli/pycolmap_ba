@@ -188,13 +188,11 @@ All are set in `.env` (see `.env.example`) or overridden as shown above.
 | `WITH_CUDNN` | build | `1` | `0` leaves out cuDNN (~1 GB) on machines without a GPU |
 | `BUILD_JOBS` | build | `4` | parallel compile jobs; lower it if the build is killed |
 
-`EXTRAS` picks groups from `pyproject.toml`, comma-separated (`EXTRAS=cloud,geo`).
+`EXTRAS` picks groups from `pyproject.toml`, comma-separated (`EXTRAS=cloud,examples`).
 `cloud` (open3d) is needed for reference-cloud constraints, pre-alignment and
-point-cloud export. `geo` (pyproj) is needed for reference systems and the
-`Project` layer (`pycolmap_ba.crs`, `.project`, `.collimation`). `examples` adds
-both and what the notebooks need (`enrich/` itself is reached through the repo
+point-cloud export. `examples` adds `cloud` and what the notebooks need (`enrich/` itself is reached through the repo
 mount, not copied). An empty `EXTRAS=` installs the core only: pycolmap, pyceres,
-numpy, pandas, enlighten.
+numpy, pandas, pyproj, matplotlib, OpenCV.
 
 `COLMAP_CACHE` is a volume name by default. Set it to a host path such as
 `/home/<user>/.cache/colmap` to reuse weights a local install downloaded; that

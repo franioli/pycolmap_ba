@@ -14,15 +14,14 @@ The core works on plain data (dicts, arrays, DataFrames, pycolmap objects) and i
 | `georef` | bring a free network into the world frame | |
 | `utils` | reports, export, perturbation, pre-alignment | `cloud` for export and pre-alignment |
 | `plotting` | keypoints, matches, tie points, markers on the images | |
-| `crs`, `project`, `collimation` | reference systems, the `Project` data container and its steps, markers from gcp-collimator | `geo` |
+| `crs`, `project`, `collimation` | reference systems, the `Project` data container and its steps, markers from gcp-collimator | |
 
 ## Setup
 
 ```bash
-uv sync                    # core: pycolmap, pyceres, numpy, pandas, matplotlib, OpenCV
+uv sync                    # core: pycolmap, pyceres, pyproj, numpy, pandas, matplotlib, OpenCV
 uv sync --extra cloud      # + open3d (~1 GB), for reference-cloud constraints and export
-uv sync --extra geo        # + pyproj, for reference systems and the Project layer
-uv sync --extra examples   # cloud + geo and what the examples/ notebooks need
+uv sync --extra examples   # cloud and what the examples/ notebooks need
 ```
 
 pycolmap comes from PyPI. Feature extraction with ALIKED/LightGlue needs an ONNX-enabled build instead, linked as a local wheel: see [docs/building_pycolmap_onnx.md](docs/building_pycolmap_onnx.md).

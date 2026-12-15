@@ -24,8 +24,6 @@ build a project: `docs/project.md`.
 
 Accuracies are 1-sigma standard deviations in native units (metres, degrees,
 pixels), as everywhere in the library.
-
-Needs the `geo` extra (pyproj).
 """
 
 from __future__ import annotations

@@ -18,8 +18,6 @@ this module directly.
 
 Scope: **all heights are ellipsoidal**. No geoid or vertical datum is handled; a
 compound CRS is rejected.
-
-Needs the `geo` extra (pyproj).
 """
 
 from __future__ import annotations

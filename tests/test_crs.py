@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-pytest.importorskip("pyproj")
-from pyproj import Transformer  # noqa: E402
+from pyproj import Transformer
 
 from pycolmap_ba.crs import ReferenceSystem  # noqa: E402
 
