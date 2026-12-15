@@ -53,6 +53,7 @@ from .geometry import triangulate_points
 from .georef import align_to_points, assess_alignment
 from .utils.io import export_reconstruction, save_point_cloud_as_ply
 from .utils.marks import MARK_COLUMNS, marks_table
+from .utils.report import GroundTruth
 
 __all__ = [
     "Image",
@@ -61,6 +62,7 @@ __all__ = [
     "Sensor",
     "align_free_network",
     "build_camera_pose_constraints",
+    "build_ground_truth",
     "build_intrinsics_priors",
     "build_marker_constraints",
     "export",
@@ -835,6 +837,25 @@ def build_intrinsics_priors(
         }
         or None,
         **kwargs,
+    )
+
+
+def build_ground_truth(project: Project) -> GroundTruth:
+    """The survey as a `GroundTruth`, in the bundle frame, to score a result against.
+
+    Image positions and marker coordinates are converted to the frame the
+    adjustment ran in, and the control and check markers are listed, so
+    `accuracy_report(truth=...)` and any comparison with the adjusted values use
+    the same frame.
+
+    Args:
+        project: Supplies the surveyed positions and markers.
+    """
+    return GroundTruth(
+        camera_xyz=project.image_xyz_internal(),
+        marker_xyz=project.marker_xyz_internal(),
+        control_names=project.control_names,
+        check_names=project.check_names,
     )
 
 

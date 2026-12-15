@@ -4,8 +4,9 @@
 are, what was surveyed with its accuracy, and in which reference system. It does not
 run anything. The processing steps are plain functions that take it
 (`align_free_network`, `build_marker_constraints`, `build_camera_pose_constraints`,
-`build_intrinsics_priors`, `export`). It is an optional layer: the core (`run_bundle_adjustment`,
-`MarkerConstraints`, ...) works on plain data and never needs a `Project`.
+`build_intrinsics_priors`, `build_ground_truth`, `export`). It is an optional layer:
+the core (`run_bundle_adjustment`, `MarkerConstraints`, ...) works on plain data and
+never needs a `Project`.
 
 Needs the `geo` extra (pyproj): `pip install pycolmap-ba[geo]`.
 
@@ -178,6 +179,7 @@ report = align_free_network(project, free)                # into the bundle fram
 markers = build_marker_constraints(project)               # accuracies from the data
 camera_poses = build_camera_pose_constraints(project)
 intrinsics = build_intrinsics_priors(project, free)       # needs the reconstruction
+truth = build_ground_truth(project)                       # the survey in the bundle frame, for accuracy_report
 # each is None when there is nothing to constrain (no markers, no image positions,
 # no sensors), which run_bundle_adjustment accepts
 result = run_bundle_adjustment(

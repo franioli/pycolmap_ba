@@ -27,6 +27,7 @@ from pycolmap_ba.project import (  # noqa: E402
     Sensor,
     align_free_network,
     build_camera_pose_constraints,
+    build_ground_truth,
     build_intrinsics_priors,
     build_marker_constraints,
     export,
@@ -418,3 +419,20 @@ def test_input_objects_print_readably(tmp_path) -> None:
     poses = build_camera_pose_constraints(project, sigma_m=0.2)
     assert repr(poses) == "CameraPoseConstraints(8 positions, 0 attitudes)"
     assert "per-image sigma: 8 position" in str(poses)
+
+
+def test_ground_truth_is_the_survey_in_the_bundle_frame(tmp_path) -> None:
+    """Positions and coordinates come out in the internal frame, with the roles."""
+    rs = ReferenceSystem.from_crs(
+        "EPSG:7791", origin=ORIGIN, false_origin=(1e4, 1e4, 1e3), verbose=False
+    )
+    truth_block = synthesize()
+    project = _project(truth_block, tmp_path, rs)
+    truth = build_ground_truth(project)
+    for name, xyz in marker_positions().items():
+        np.testing.assert_allclose(truth.marker_xyz[name], xyz, atol=1e-6)
+    for name, xyz in camera_centres(truth_block).items():
+        np.testing.assert_allclose(truth.camera_xyz[name], xyz, atol=1e-6)
+    assert truth.check_names == ["M0"] and truth.control_names == [
+        f"M{i}" for i in range(1, 6)
+    ]
