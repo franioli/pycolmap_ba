@@ -489,8 +489,9 @@ def camera_pose_covariances(
 
     The rotation tangent is COLMAP's **left**, **half-angle** perturbation
     (`bundle_adjustment_ceres.cc`: `R' = exp([2*omega]_x) . R`) - an angular
-    1-sigma is `2x` the tangent 1-sigma. See `docs/posterior_covariance.md` §3
-    for the derivation and the numerical evidence for the factor of 2. Kept
+    1-sigma is `2x` the tangent 1-sigma. See `docs/posterior_covariance.md` §4
+    for the derivation, `docs/guide/implementation_notes.md` for the numerical
+    evidence for the factor of 2. Kept
     public because it is the only way to get rotation uncertainty; most
     callers want `camera_center_covariances` instead.
 

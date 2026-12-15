@@ -1,22 +1,35 @@
 # pycolmap_ba
 
-Custom bundle adjustment on top of pycolmap: ground control points (GCPs), pose priors, reference-cloud constraints, and posterior covariance estimation.
+Custom bundle adjustment on top of pycolmap: ground control points (GCPs), image pose priors, intrinsics priors, reference-cloud constraints and posterior covariance estimation, plus an optional layer for reference systems (CRS) and survey projects.
 
 - Code: [src/pycolmap_ba/](src/pycolmap_ba/)
+
+## Structure
+
+The core works on plain data (dicts, arrays, DataFrames, pycolmap objects) and imports nothing from the layers on top of it ([CLAUDE.md](CLAUDE.md) states the rule, a test enforces it).
+
+| Module | What it is | Extra |
+|---|---|---|
+| `core`, `geometry` | constraints on COLMAP's own Ceres problem (markers, pose priors, intrinsics priors, reference cloud), solve, filtering, covariance; triangulation and similarity | |
+| `georef` | bring a free network into the world frame | |
+| `utils` | reports, export, perturbation, pre-alignment | `cloud` for export and pre-alignment |
+| `plotting` | keypoints, matches, tie points, markers on the images | |
+| `crs`, `project`, `collimation` | reference systems, the `Project` data container and its steps, markers from gcp-collimator | `geo` |
 
 ## Setup
 
 ```bash
 uv sync                    # core: pycolmap, pyceres, numpy, pandas, matplotlib, OpenCV
 uv sync --extra cloud      # + open3d (~1 GB), for reference-cloud constraints and export
-uv sync --extra examples   # + open3d and what the examples/ notebooks need
+uv sync --extra geo        # + pyproj, for reference systems and the Project layer
+uv sync --extra examples   # cloud + geo and what the examples/ notebooks need
 ```
 
-pycolmap comes from a local ONNX-enabled wheel (PyPI wheels crash on ALIKED/LightGlue), which pins Python to 3.12. See [docs/building_pycolmap_onnx.md](docs/building_pycolmap_onnx.md).
+pycolmap comes from PyPI. Feature extraction with ALIKED/LightGlue needs an ONNX-enabled build instead, linked as a local wheel: see [docs/building_pycolmap_onnx.md](docs/building_pycolmap_onnx.md).
 
 Or skip the local build and use Docker, with CUDA and the COLMAP GUI: see [docs/docker.md](docs/docker.md).
 
-## Tests and example
+## Tests and examples
 
 ```bash
 uv run pytest
@@ -39,9 +52,25 @@ The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth:
 
 ## Docs
 
-- [GCP bundle adjustment](docs/gcp_bundle_adjustment.md)
-- [Reference-cloud bundle adjustment](docs/reference_cloud_bundle_adjustment.md)
-- [Posterior covariance](docs/posterior_covariance.md)
-- [Pre-alignment and reporting plan](docs/prealign_compatibility_and_report_plan.md)
+Guide:
+- [Building a Project](docs/project.md)
+- [Intrinsics priors: usage](docs/guide/intrinsics_priors.md)
+- [Implementation notes](docs/guide/implementation_notes.md): how the theory maps onto COLMAP and pyceres
 - [Building pycolmap with ONNX](docs/building_pycolmap_onnx.md)
 - [Docker image](docs/docker.md)
+
+Background (theory):
+- [Bundle adjustment with ground control points](docs/gcp_bundle_adjustment.md)
+- [Priors on the intrinsics](docs/intrinsics_priors.md)
+- [Reference-cloud constraints](docs/reference_cloud_bundle_adjustment.md)
+- [Posterior covariance](docs/posterior_covariance.md)
+
+Results:
+- [ENRICH-Aerial and synthetic checks](docs/results/enrich.md)
+
+## Plans
+
+Design plans, kept apart from the docs; each says whether it is implemented.
+
+- [Pre-alignment and reporting](plans/prealign_compatibility_and_report.md)
+- [Plain objects as core inputs](plans/core_inputs.md)

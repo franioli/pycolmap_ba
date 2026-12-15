@@ -61,7 +61,7 @@ reports which modes actually got constrained.
 `pyceres.factors.NormalPrior(mean, cov)` evaluates `chol(cov^-1)^T (x - mean)`,
 so it *is* that residual, in C++. Never write this as a Python cost function:
 one holds the GIL and serialises Ceres's multithreaded pass over the tie points
-(`docs/gcp_bundle_adjustment.md` measured 5 s -> 30 min).
+(`docs/guide/implementation_notes.md`: measured 5 s -> 30 min).
 
 Weighting follows the module convention of `constraints.py`: COLMAP adds its
 tie-point residuals unweighted, so every sigma here is divided by

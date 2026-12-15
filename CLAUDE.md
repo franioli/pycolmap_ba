@@ -7,8 +7,8 @@ library built **on pycolmap**. It works on **plain input data**: dicts, numpy
 arrays, pandas DataFrames, `pycolmap` objects. It must never depend on anything
 built on top of it.
 
-- Core code must not import `crs`, `project`, `georef`, `plotting`, `utils`, or
-  pyproj / open3d / any optional extra. Dependencies point one way: layers on top
+- Core code must not import `crs`, `project`, `collimation`, `georef`, `plotting`,
+  `utils`, or pyproj / open3d / any optional extra. Dependencies point one way: layers on top
   import the core, never the reverse.
 - Everything else is an optional layer: reference systems (`crs`), the
   `Project` data container and its step functions (`project`), alignment

@@ -87,7 +87,9 @@ Stashing it avoids recompiling on every `uv sync`.
 
 ## Linking the wheel in this project
 
-[pyproject.toml](../pyproject.toml):
+By default pycolmap comes from PyPI. To use the local build instead, add the source
+to [pyproject.toml](../pyproject.toml) (the entry is there, commented out) and cap
+Python to the wheel's version:
 
 ```toml
 requires-python = ">=3.12,<3.13"   # the wheel is tagged cp312 only
@@ -95,7 +97,7 @@ requires-python = ">=3.12,<3.13"   # the wheel is tagged cp312 only
 dependencies = ["pycolmap>=4.2.0.dev0", ...]
 
 [tool.uv.sources]
-pycolmap = { path = "/home/francesco/software/wheels/pycolmap-4.2.0.dev0-cp312-cp312-linux_x86_64.whl" }
+pycolmap = { path = "/path/to/wheels/pycolmap-4.2.0.dev0-cp312-cp312-linux_x86_64.whl" }
 ```
 
 - Pin the **wheel**, not the COLMAP source directory. A source pin recompiles on
