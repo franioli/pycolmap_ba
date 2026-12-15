@@ -73,6 +73,9 @@ class MarkerConstraints:
         robust_loss_scale: Cauchy scale for the marker *image* residuals, to
             absorb mis-identified targets. None disables robustification. The
             world priors are always plain quadratic.
+        marker_sigma_px: Per-marker override of `sigma_px`, by marker name. For
+            marks of mixed quality, say a marker that is hard to pinpoint. A
+            name that is not in `xyz` raises.
     """
 
     observations: pd.DataFrame
@@ -82,6 +85,11 @@ class MarkerConstraints:
     sigma_m: float | Sequence[float] | np.ndarray = (0.02, 0.02, 0.03)
     marker_sigma_m: Mapping[str, float | Sequence[float] | np.ndarray] | None = None
     robust_loss_scale: float | None = 2.8
+    marker_sigma_px: Mapping[str, float] | None = None
+
+    def image_sigma(self, name: str) -> float:
+        """The 1-sigma of a marker's image measurements, pixels."""
+        return float((self.marker_sigma_px or {}).get(name, self.sigma_px))
 
     def world_sigma(self, name: str) -> np.ndarray:
         """The (x, y, z) 1-sigma of a marker's world prior, metres."""
@@ -93,6 +101,12 @@ class MarkerConstraints:
         unknown = sorted(set(self.marker_sigma_m or {}) - set(self.xyz))
         if unknown:
             raise ValueError(f"marker_sigma_m names markers not in xyz: {unknown}")
+        unknown = sorted(set(self.marker_sigma_px or {}) - set(self.xyz))
+        if unknown:
+            raise ValueError(f"marker_sigma_px names markers not in xyz: {unknown}")
+        for sigma in [self.sigma_px, *(self.marker_sigma_px or {}).values()]:
+            if not (np.isfinite(sigma) and sigma > 0):
+                raise ValueError(f"image sigma must be positive, got {sigma!r}")
         for name in [None, *(self.marker_sigma_m or {})]:
             sigma = self.sigma_m if name is None else self.marker_sigma_m[name]
             try:
@@ -137,7 +151,7 @@ def add_marker_constraints(
         two lists are the residual-block ids added, kept so the residuals of
         each group can be evaluated after the solve.
     """
-    image_cov = cov_in_tie_units(markers.sigma_px, tie_points_sigma_px, 2)
+    image_covs: dict[str, np.ndarray] = {}
 
     # Own, mutable copies: these are the parameter blocks Ceres writes into.
     marker_xyz = {name: np.array(xyz, dtype=float) for name, xyz in markers.xyz.items()}
@@ -159,8 +173,12 @@ def add_marker_constraints(
                 f"{image.name!r} is not the frame reference sensor"
             )
         camera = reconstruction.cameras[image.camera_id]
+        if obs.marker_name not in image_covs:
+            image_covs[obs.marker_name] = cov_in_tie_units(
+                markers.image_sigma(obs.marker_name), tie_points_sigma_px, 2
+            )
         cost = cost_functions.ReprojErrorCost(
-            camera.model, image_cov, np.array([obs.u, obs.v])
+            camera.model, image_covs[obs.marker_name], np.array([obs.u, obs.v])
         )
         retained.append(cost)
         # Block order is positional: [point3D(3), cam_from_world(7), camera(N)].
@@ -194,9 +212,7 @@ def add_marker_constraints(
         # chol(cov^-1)^T (x - mean), i.e. the Mahalanobis distance. Use the C++
         # factor, never a Python one: a Python cost function holds the GIL and
         # serialises Ceres's multithreaded pass over the tie-point residuals.
-        world_cov = cov_in_tie_units(
-            markers.world_sigma(name), tie_points_sigma_px, 3
-        )
+        world_cov = cov_in_tie_units(markers.world_sigma(name), tie_points_sigma_px, 3)
         cost = pyceres.factors.NormalPrior(markers.xyz[name], world_cov)
         retained.append(cost)
         world_blocks.append(problem.add_residual_block(cost, None, [marker_xyz[name]]))

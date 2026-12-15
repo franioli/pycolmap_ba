@@ -19,6 +19,7 @@ from pycolmap_ba.plotting import (  # noqa: E402
     plot_markers,
     plot_tie_points,
 )
+from pycolmap_ba.utils.marks import marks_table
 
 OBSERVATIONS = pd.DataFrame(
     {
@@ -69,3 +70,22 @@ def test_plot_markers_and_tie_points(
     assert "2 markers" in ax.get_title()
     ax = plot_tie_points(truth, tmp_path, image.name)
     assert image.name in ax.get_title()
+
+
+def test_markers_can_stand_in_for_the_marks_table() -> None:
+    """Objects with `name` and `uv` give the same table as the long format."""
+    from types import SimpleNamespace
+
+    markers = [
+        SimpleNamespace(name="D63", uv={"a.png": (50.5, 30.5), "b.png": (40.0, 35.0)}),
+        SimpleNamespace(name="D66", uv={"a.png": (20.25, 60.75)}),
+    ]
+    table = marks_table(markers)
+    pd.testing.assert_frame_equal(
+        table.sort_values(["image_name", "marker_name"]).reset_index(drop=True),
+        OBSERVATIONS.sort_values(["image_name", "marker_name"]).reset_index(drop=True),
+    )
+    assert marks_table(OBSERVATIONS) is OBSERVATIONS  # a table passes through
+
+    ax = plot_markers(markers, "a.png", np.zeros((100, 200, 3), np.uint8))
+    assert "2 markers" in ax.get_title()

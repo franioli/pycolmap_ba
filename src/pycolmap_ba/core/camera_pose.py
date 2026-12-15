@@ -19,7 +19,7 @@ never do that arithmetic themselves. See `docs/gcp_bundle_adjustment.md` §4.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,8 +53,17 @@ class CameraPoseConstraints:
         cam_from_world: Prior full poses per image name. Required when
             `sigma_rot_deg` is set, ignored otherwise.
         sigma_rot_deg: 1-sigma attitude accuracy, degrees. None keeps the
-            constraint position-only.
+            constraint position-only, except for the images in
+            `image_sigma_rot_deg`.
         robust_loss_scale: Cauchy scale for the priors. None = plain quadratic.
+        image_sigma_m: Per-image override of `sigma_m`, by image name, scalar or
+            (x, y, z). For images of mixed quality. A name that is not in
+            `positions` raises (a typo would otherwise silently keep the default).
+        image_sigma_rot_deg: Per-image attitude sigma, degrees, by image name.
+            Overrides `sigma_rot_deg`, and constrains the rotation of that image
+            even if `sigma_rot_deg` is None. The image needs a prior in
+            `cam_from_world`. Images with a position but no attitude sigma keep
+            their position prior only.
     """
 
     positions: dict[str, np.ndarray]
@@ -62,10 +71,45 @@ class CameraPoseConstraints:
     cam_from_world: dict[str, pycolmap.Rigid3d] | None = None
     sigma_rot_deg: float | None = None
     robust_loss_scale: float | None = None
+    image_sigma_m: Mapping[str, float | Sequence[float] | np.ndarray] | None = None
+    image_sigma_rot_deg: Mapping[str, float] | None = None
+
+    def position_sigma(self, name: str) -> np.ndarray:
+        """The (x, y, z) 1-sigma of an image's position prior, metres."""
+        sigma = (self.image_sigma_m or {}).get(name, self.sigma_m)
+        return np.broadcast_to(np.asarray(sigma, dtype=float), (3,)).copy()
+
+    def rotation_sigma_deg(self, name: str) -> float | None:
+        """The attitude 1-sigma of an image, degrees; None if not constrained."""
+        override = (self.image_sigma_rot_deg or {}).get(name)
+        return self.sigma_rot_deg if override is None else float(override)
 
     def __post_init__(self):
         if self.sigma_rot_deg is not None and self.cam_from_world is None:
             raise ValueError("sigma_rot_deg requires cam_from_world prior poses")
+        unknown = sorted(set(self.image_sigma_m or {}) - set(self.positions))
+        if unknown:
+            raise ValueError(f"image_sigma_m names images not in positions: {unknown}")
+        unknown = sorted(
+            set(self.image_sigma_rot_deg or {}) - set(self.cam_from_world or {})
+        )
+        if unknown:
+            raise ValueError(
+                f"image_sigma_rot_deg names images without a cam_from_world: {unknown}"
+            )
+        sigmas = [self.sigma_m, *(self.image_sigma_m or {}).values()]
+        for sigma in sigmas:
+            try:
+                values = np.broadcast_to(np.asarray(sigma, dtype=float), (3,))
+            except ValueError:
+                raise ValueError(
+                    f"position sigma must be a scalar or (x, y, z), got {sigma!r}"
+                ) from None
+            if not np.all(np.isfinite(values) & (values > 0)):
+                raise ValueError(f"position sigma must be positive, got {sigma!r}")
+        rot = [self.sigma_rot_deg, *(self.image_sigma_rot_deg or {}).values()]
+        if any(r is not None and not (np.isfinite(r) and r > 0) for r in rot):
+            raise ValueError("attitude sigmas must be positive")
 
 
 def add_camera_pose_constraints(
@@ -94,17 +138,6 @@ def add_camera_pose_constraints(
         The residual-block ids added, one per registered image with a prior,
         kept so this group's residuals can be evaluated after the solve.
     """
-    pos_cov = cov_in_tie_units(priors.sigma_m, tie_points_sigma_px, 3)
-    if priors.sigma_rot_deg is not None:
-        # AbsolutePosePriorCost's residual is [rotation(3, rad), position(3, m)],
-        # so the rotation sigma enters in radians. Its position component is on
-        # the raw translation t = -R @ C, not on the centre C, so an anisotropic
-        # sigma_m given in world axes must be rotated into that frame first:
-        # dt = -R @ dC  =>  Cov(t) = R @ Cov(C) @ R^T. Built per-image below,
-        # since each prior pose has its own rotation.
-        rot_cov = cov_in_tie_units(
-            np.deg2rad(priors.sigma_rot_deg), tie_points_sigma_px, 3
-        )
     prior_poses = priors.cam_from_world or {}
     robust = (
         pyceres.CauchyLoss(priors.robust_loss_scale)
@@ -114,17 +147,24 @@ def add_camera_pose_constraints(
 
     residual_blocks: list[Any] = []
     for image in reconstruction.images.values():
-        if priors.sigma_rot_deg is not None:
-            prior_pose = prior_poses.get(image.name)
-            if prior_pose is None:
-                continue
+        pos_cov = cov_in_tie_units(
+            priors.position_sigma(image.name), tie_points_sigma_px, 3
+        )
+        rot_sigma = priors.rotation_sigma_deg(image.name)
+        prior_pose = prior_poses.get(image.name)
+        if rot_sigma is not None and prior_pose is not None:
             if not image.is_ref_in_frame():
                 raise NotImplementedError(
                     "6-DoF pose priors assume one camera per frame; image "
                     f"{image.name!r} is not the frame reference sensor"
                 )
-            # Cov(t) = R @ Cov(C) @ R^T for this image's own prior rotation R
-            # (see note above pos_cov/rot_cov construction).
+            # AbsolutePosePriorCost's residual is [rotation(3, rad), position(3, m)],
+            # so the rotation sigma enters in radians. Its position component is on
+            # the raw translation t = -R @ C, not on the centre C, so an anisotropic
+            # sigma in world axes must be rotated into that frame first:
+            # dt = -R @ dC  =>  Cov(t) = R @ Cov(C) @ R^T, with this image's own
+            # prior rotation R.
+            rot_cov = cov_in_tie_units(np.deg2rad(rot_sigma), tie_points_sigma_px, 3)
             R = prior_pose.rotation.matrix()
             pose_cov = np.block(
                 [
@@ -133,9 +173,7 @@ def add_camera_pose_constraints(
                 ]
             )
             cost = cost_functions.AbsolutePosePriorCost(pose_cov, prior_pose)
-        else:
-            if image.name not in priors.positions:
-                continue
+        elif image.name in priors.positions:
             # AbsolutePosePositionPriorCost, NOT NormalPrior. COLMAP's pose
             # parameter block is rig_from_world = (quaternion, t), and the camera
             # centre is C = -R^T t. This cost's residual evaluates to
@@ -146,6 +184,8 @@ def add_camera_pose_constraints(
             cost = cost_functions.AbsolutePosePositionPriorCost(
                 pos_cov, np.asarray(priors.positions[image.name], dtype=float)
             )
+        else:
+            continue
         retained.append(cost)
         residual_blocks.append(
             problem.add_residual_block(

@@ -19,7 +19,9 @@ collimation of manually measured points.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import cv2
 import matplotlib.pyplot as plt
@@ -28,6 +30,8 @@ import pandas as pd
 import pycolmap
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
+
+from .utils.marks import marks_table
 
 __all__ = [
     "draw_markers_full_res",
@@ -102,7 +106,7 @@ def plot_points(
 
 
 def plot_markers(
-    observations: pd.DataFrame,
+    observations: pd.DataFrame | Iterable[Any],
     image_name: str,
     image: np.ndarray | Path | str | None = None,
     ax: Axes | None = None,
@@ -111,14 +115,16 @@ def plot_markers(
     """Plot measured markers (GCPs, check points) on one image.
 
     Args:
-        observations: Columns `image_name`, `marker_name`, `u`, `v`, as in
-            `MarkerConstraints.observations`.
+        observations: The marks: a table with the columns `image_name`,
+            `marker_name`, `u`, `v` (as in `MarkerConstraints.observations`), or
+            markers, objects with `name` and `uv` such as `project.Marker`.
         image_name: Which image's observations to draw.
         image: Image to draw on, see `plot_points`.
         ax: Axes to draw on.
         **scatter_kw: Passed to `ax.scatter`.
     """
-    obs = observations[observations.image_name == image_name]
+    obs = marks_table(observations)
+    obs = obs[obs.image_name == image_name]
     scatter_kw = {"s": 80, "marker": "+", "c": "red", "linewidths": 1.5} | scatter_kw
     ax = plot_points(
         obs[["u", "v"]].to_numpy(),

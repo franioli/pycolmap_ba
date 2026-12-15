@@ -175,23 +175,25 @@ class SolverOptions(pycolmap.BundleAdjustmentOptions):
         print_summary: bool = False,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__({
-            "refine_focal_length": refine_focal_length,
-            "refine_principal_point": refine_principal_point,
-            "refine_extra_params": refine_extra_params,
-            "min_track_length": min_track_length,
-            "print_summary": print_summary,
-            "ceres": {
-                "loss_function_type": (
-                    loss_function_type or pycolmap.LossFunctionType.TRIVIAL
-                ),
-                "loss_function_scale": loss_function_scale,
-                "solver_options": {
-                    "max_num_iterations": max_num_iterations,
-                    "function_tolerance": function_tolerance,
+        super().__init__(
+            {
+                "refine_focal_length": refine_focal_length,
+                "refine_principal_point": refine_principal_point,
+                "refine_extra_params": refine_extra_params,
+                "min_track_length": min_track_length,
+                "print_summary": print_summary,
+                "ceres": {
+                    "loss_function_type": (
+                        loss_function_type or pycolmap.LossFunctionType.TRIVIAL
+                    ),
+                    "loss_function_scale": loss_function_scale,
+                    "solver_options": {
+                        "max_num_iterations": max_num_iterations,
+                        "function_tolerance": function_tolerance,
+                    },
                 },
-            },
-        })
+            }
+        )
         if extra:
             self.mergedict(extra)
         self.gauge = gauge
@@ -568,27 +570,41 @@ def _run_bundle_adjustment_once(
         print(f"tie points      : sigma {tie_points_sigma_px} px  (reference unit)")
         if markers is not None:
             print(
-                f"marker image obs: sigma {markers.sigma_px} px -> "
+                f"marker image obs: sigma {markers.sigma_px} px (default) -> "
                 f"{markers.sigma_px / tie_points_sigma_px:.2f} in tie units"
             )
+            for name in markers.marker_sigma_px or {}:
+                print(f"  marker {name:<8}: image sigma {markers.image_sigma(name)} px")
             print(
-                f"marker world    : sigma {np.asarray(markers.sigma_m)} m -> "
+                f"marker world    : sigma {np.asarray(markers.sigma_m)} m (default) -> "
                 f"{np.asarray(markers.sigma_m) / tie_points_sigma_px} in tie units"
             )
             for name in markers.marker_sigma_m or {}:
                 print(f"  marker {name:<8}: sigma {markers.world_sigma(name)} m")
         if camera_poses is not None:
             print(
-                f"camera positions: sigma {camera_poses.sigma_m} m -> "
+                f"camera positions: sigma {camera_poses.sigma_m} m (default) -> "
                 f"{np.asarray(camera_poses.sigma_m) / tie_points_sigma_px} "
                 "in tie units"
             )
+            for name in camera_poses.image_sigma_m or {}:
+                sigma = camera_poses.position_sigma(name)
+                print(f"  image {name[:24]:<24}: sigma {sigma} m")
             if camera_poses.sigma_rot_deg is not None:
-                print(f"camera rotations: sigma {camera_poses.sigma_rot_deg} deg")
+                sigma = camera_poses.sigma_rot_deg
+                print(f"camera rotations: sigma {sigma} deg (default)")
+            for name, sigma in (camera_poses.image_sigma_rot_deg or {}).items():
+                print(f"  image {name[:24]:<24}: rotation sigma {sigma} deg")
         if intrinsics is not None:
-            print(f"intrinsics      : sigma {intrinsics.sigmas}")
+            print(f"intrinsics      : sigma {intrinsics.sigmas} (default)")
             if intrinsics.sigma_equal_focal_px is not None:
                 print(f"fx = fy         : sigma {intrinsics.sigma_equal_focal_px} px")
+            for camera_id, own in (intrinsics.camera_sigmas or {}).items():
+                print(f"  camera {camera_id:<6}: sigma {own}")
+            for camera_id, own in (
+                intrinsics.camera_sigma_equal_focal_px or {}
+            ).items():
+                print(f"  camera {camera_id:<6}: fx = fy sigma {own} px")
         print(f"gauge           : {gauge}")
 
     # Negative-depth points make the problem degenerate; COLMAP's own mapper

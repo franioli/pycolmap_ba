@@ -17,7 +17,7 @@ Three distinct questions, deliberately kept apart:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +28,7 @@ import pycolmap
 from ..core.covariance import std_norm, variance_factor
 from ..core.intrinsics import intrinsics_prior_table
 from ..geometry import rotation_error_deg
+from .marks import marks_table
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from ..core.bundle import BundleResult, SolverOptions
@@ -155,9 +156,9 @@ def _triangulation_angles_deg(reconstruction: pycolmap.Reconstruction) -> np.nda
         elements = point.track.elements
         if len(elements) < 2:
             continue
-        rays = np.array([
-            centers[e.image_id] - point.xyz for e in elements if e.image_id in centers
-        ])
+        rays = np.array(
+            [centers[e.image_id] - point.xyz for e in elements if e.image_id in centers]
+        )
         if len(rays) < 2:
             continue
         norm = np.maximum(
@@ -377,7 +378,7 @@ def block_report(
     reconstruction: pycolmap.Reconstruction,
     result: BundleResult | None = None,
     *,
-    marker_observations: pd.DataFrame | None = None,
+    marker_observations: pd.DataFrame | Iterable[Any] | None = None,
     marker_xyz: dict[str, np.ndarray] | None = None,
     cloud: ReferenceCloud | None = None,
     solver: SolverOptions | None = None,
@@ -393,9 +394,11 @@ def block_report(
             section: solver outcome, block composition, per-group whitened
             residuals and robust-loss weights, correspondence funnel, per-pass
             convergence, compatibility/prealign summaries, sigma0.
-        marker_observations: Optional marker marks (`image_name`, `marker_name`,
-            `u`, `v`), scored separately from the tie points because they are
-            weighted differently and are how the control acts on the block.
+        marker_observations: Optional marker marks: a table (`image_name`,
+            `marker_name`, `u`, `v`) or markers (objects with `name` and `uv`,
+            such as `project.Marker`). Scored separately from the tie points
+            because they are weighted differently and are how the control acts
+            on the block.
         marker_xyz: Marker coordinates matching those observations.
         cloud: The reference cloud, if the bundle used one - enables the datum
             observability line.
@@ -487,6 +490,7 @@ def block_report(
                 _datum_section(reconstruction, cloud, result)
 
     if marker_observations is not None and marker_xyz is not None:
+        marker_observations = marks_table(marker_observations)
         residuals, per_marker = _marker_residuals(
             reconstruction, marker_observations, marker_xyz
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pycolmap
 import pytest
 from synthetic import (
@@ -91,10 +92,12 @@ def test_marker_world_residuals_are_whitened_in_tie_units(
     )
 
     # World blocks are added in marker order, so rows line up with `surveyed`.
-    expected = np.array([
-        tie_sigma * (result.marker_xyz[name] - surveyed[name]) / sigma
-        for name in surveyed
-    ])
+    expected = np.array(
+        [
+            tie_sigma * (result.marker_xyz[name] - surveyed[name]) / sigma
+            for name in surveyed
+        ]
+    )
     residuals = result.residuals("marker_world")
     assert np.abs(residuals).max() > 0.01  # the noisy survey left a real misfit
     np.testing.assert_allclose(residuals, expected, rtol=1e-6, atol=1e-9)
@@ -164,9 +167,9 @@ def test_per_marker_sigma_is_per_axis(
     sigmas = {name: markers.world_sigma(name) for name in surveyed}
     np.testing.assert_allclose(sigmas["M2"], special)
     np.testing.assert_allclose(sigmas["M0"], [0.01, 0.01, 0.01])
-    expected = np.array([
-        (result.marker_xyz[name] - surveyed[name]) / sigmas[name] for name in surveyed
-    ])
+    expected = np.array(
+        [(result.marker_xyz[name] - surveyed[name]) / sigmas[name] for name in surveyed]
+    )
     np.testing.assert_allclose(
         result.residuals("marker_world"), expected, rtol=1e-6, atol=1e-9
     )
@@ -189,3 +192,18 @@ def test_per_marker_sigma_rejects_nonsense(marker_sigma_m: dict, match: str) -> 
             xyz=xyz,
             marker_sigma_m=marker_sigma_m,
         )
+
+
+def test_per_marker_image_sigma_overrides_the_default() -> None:
+    """The image sigma can be given per marker; nonsense raises."""
+    kwargs = {
+        "observations": pd.DataFrame(columns=["image_name", "marker_name", "u", "v"]),
+        "xyz": {"a": np.zeros(3), "b": np.ones(3)},
+        "sigma_px": 1.0,
+    }
+    markers = MarkerConstraints(**kwargs, marker_sigma_px={"a": 0.25})
+    assert markers.image_sigma("a") == 0.25 and markers.image_sigma("b") == 1.0
+    with pytest.raises(ValueError, match="not in xyz"):
+        MarkerConstraints(**kwargs, marker_sigma_px={"zz": 1.0})
+    with pytest.raises(ValueError, match="positive"):
+        MarkerConstraints(**kwargs, marker_sigma_px={"a": 0.0})

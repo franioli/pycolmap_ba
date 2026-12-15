@@ -184,3 +184,40 @@ def test_priors_that_would_do_nothing_or_nonsense_raise(
 
     with pytest.raises(ValueError, match=match):
         _solve(rec, priors, **flags)
+
+
+def test_per_camera_sigmas_override_the_defaults() -> None:
+    """Two cameras get different focal sigmas; the table shows the one each used."""
+    pycolmap.set_random_seed(0)
+    rec = pycolmap.synthesize_dataset(
+        pycolmap.SyntheticDatasetOptions(
+            num_rigs=2,
+            num_cameras_per_rig=1,
+            num_frames_per_rig=4,
+            num_points3D=100,
+            camera_model_id=pycolmap.CameraModelId.OPENCV,
+            camera_params=[F, F, 512.0, 384.0, 0.0, 0.0, 0.0, 0.0],
+        )
+    )
+    first, second = sorted(rec.cameras)
+    priors = IntrinsicsPriors.from_reconstruction(
+        rec,
+        sigmas={"fx": 40.0, "fy": 40.0},
+        sigma_equal_focal_px=1e-3,
+        camera_sigmas={second: {"fx": 10.0}},
+        camera_sigma_equal_focal_px={second: 0.5},
+    )
+    assert priors.sigmas_of(first) == {"fx": 40.0, "fy": 40.0}
+    assert priors.sigmas_of(second) == {"fx": 10.0, "fy": 40.0}
+    assert priors.equal_focal_sigma_of(first) == 1e-3
+    assert priors.equal_focal_sigma_of(second) == 0.5
+
+    sigma = {
+        (row["camera_id"], row["parameter"]): row["sigma"]
+        for row in intrinsics_prior_table(rec, priors)
+    }
+    assert sigma[(first, "fx")] == 40.0 and sigma[(second, "fx")] == 10.0
+    assert sigma[(second, "fy")] == 40.0 and sigma[(second, "fx - fy")] == 0.5
+
+    with pytest.raises(ValueError, match="without values"):
+        IntrinsicsPriors(values={first: np.zeros(8)}, camera_sigmas={99: {"fx": 1.0}})

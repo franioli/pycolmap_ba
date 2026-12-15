@@ -13,16 +13,18 @@ Layers, kept apart on purpose:
   convert to and from any CRS (ellipsoidal heights).
 * `pycolmap_ba.project` - `Project`, the data of one survey epoch, and one plain
   function per processing step (constraints, alignment, export) that converts
-  between the project CRS and the bundle frame. `crs` and `project` need the
-  `geo` extra and are not imported here.
+  between the project CRS and the bundle frame. `pycolmap_ba.collimation` reads
+  markers from a gcp-collimator project. `crs`, `project` and `collimation` need
+  the `geo` extra and are not imported here.
 * `pycolmap_ba.plotting` - keypoints, matches, tie points and markers on the
   images; needs the `plot` extra and is not imported here.
 * `pycolmap_ba.utils` - perturbation, printed reports, export.
 
 Dependencies point one way: `core` (with `geometry`) is built on pycolmap and works
 on plain data - dicts, arrays, DataFrames - and imports none of the layers above.
-`crs`, `project`, plotting and the rest are optional layers on top of it; a feature
-that needs a CRS, project metadata or paths belongs in a layer, not in the core.
+`crs`, `project`, `collimation`, plotting and the rest are optional layers on top of
+it; a feature that needs a CRS, project metadata or paths belongs in a layer, not in
+the core.
 `tests/test_core_independence.py` enforces it.
 
 The names below are re-exported for convenience; the submodules remain the

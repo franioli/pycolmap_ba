@@ -89,3 +89,56 @@ def test_rotation_sigma_requires_prior_poses() -> None:
     """A rotation sigma without prior rotations is a configuration error."""
     with pytest.raises(ValueError, match="cam_from_world"):
         CameraPoseConstraints(positions={}, sigma_rot_deg=1.0)
+
+
+def test_per_image_sigmas_override_the_defaults() -> None:
+    """Position and attitude sigmas can be given per image."""
+    priors = CameraPoseConstraints(
+        positions={"a": np.zeros(3), "b": np.ones(3)},
+        sigma_m=0.1,
+        image_sigma_m={"a": (0.01, 0.01, 0.02)},
+        cam_from_world={"a": pycolmap.Rigid3d()},
+        image_sigma_rot_deg={"a": 0.5},
+    )
+    np.testing.assert_allclose(priors.position_sigma("a"), [0.01, 0.01, 0.02])
+    np.testing.assert_allclose(priors.position_sigma("b"), [0.1, 0.1, 0.1])
+    assert priors.rotation_sigma_deg("a") == 0.5
+    assert priors.rotation_sigma_deg("b") is None  # no global sigma_rot_deg
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"image_sigma_m": {"zz": 0.1}}, "not in positions"),
+        ({"image_sigma_m": {"a": -1.0}}, "positive"),
+        ({"image_sigma_rot_deg": {"a": 1.0}}, "without a cam_from_world"),
+    ],
+)
+def test_per_image_sigmas_reject_nonsense(kwargs: dict, match: str) -> None:
+    """A typo or a non-positive sigma raises instead of keeping the default."""
+    with pytest.raises(ValueError, match=match):
+        CameraPoseConstraints(positions={"a": np.zeros(3)}, **kwargs)
+
+
+def test_mixed_position_and_rotation_priors(
+    block: pycolmap.Reconstruction,
+    truth: pycolmap.Reconstruction,
+    solver: SolverOptions,
+) -> None:
+    """Every image has a position prior; only two also constrain the rotation."""
+    images = {image.name: image for image in truth.images.values()}
+    rotated = sorted(images)[:2]
+    priors = CameraPoseConstraints(
+        positions=camera_centres(truth),
+        sigma_m=0.001,
+        cam_from_world={n: images[n].cam_from_world() for n in rotated},
+        image_sigma_rot_deg={n: 0.001 for n in rotated},
+    )
+
+    result = run_bundle_adjustment(
+        block, solver=solver, camera_poses=priors, verbose=False
+    )
+
+    assert result.converged
+    assert result.n_blocks["camera_pose"] == truth.num_images()
+    assert camera_center_rmse(block, camera_centres(truth)) < TOLERANCE

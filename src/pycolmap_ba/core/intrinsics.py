@@ -64,11 +64,35 @@ class IntrinsicsPriors:
             a hard `fx = fy`. About 1e-3 px is plenty; far smaller values make
             the penalty swamp what the tie points say about the focal length and
             lose it to round-off. Ignored for single-focal models.
+        camera_sigmas: Per-camera override of `sigmas`, by camera id: for cameras
+            of different quality or focal length. Its entries replace those of the
+            same parameter name in `sigmas`; the camera needs values.
+        camera_sigma_equal_focal_px: Per-camera override of
+            `sigma_equal_focal_px`, by camera id.
     """
 
     values: dict[int, np.ndarray]
     sigmas: dict[str, float] = field(default_factory=dict)
     sigma_equal_focal_px: float | None = None
+    camera_sigmas: Mapping[int, Mapping[str, float]] | None = None
+    camera_sigma_equal_focal_px: Mapping[int, float] | None = None
+
+    def __post_init__(self) -> None:
+        ids = set(self.camera_sigmas or {}) | set(
+            self.camera_sigma_equal_focal_px or {}
+        )
+        unknown = sorted(ids - set(self.values))
+        if unknown:
+            raise ValueError(f"per-camera sigmas for cameras without values: {unknown}")
+
+    def sigmas_of(self, camera_id: int) -> dict[str, float]:
+        """The parameter sigmas of a camera: the defaults, then its own."""
+        return {**self.sigmas, **(self.camera_sigmas or {}).get(camera_id, {})}
+
+    def equal_focal_sigma_of(self, camera_id: int) -> float | None:
+        """The `fx = fy` sigma of a camera, pixels; None adds no tie."""
+        own = (self.camera_sigma_equal_focal_px or {}).get(camera_id)
+        return self.sigma_equal_focal_px if own is None else own
 
     @classmethod
     def from_reconstruction(
@@ -77,6 +101,8 @@ class IntrinsicsPriors:
         sigmas: Mapping[str, float] | None = None,
         sigma_equal_focal_px: float | None = None,
         camera_ids: Iterable[int] | None = None,
+        camera_sigmas: Mapping[int, Mapping[str, float]] | None = None,
+        camera_sigma_equal_focal_px: Mapping[int, float] | None = None,
     ) -> IntrinsicsPriors:
         """Take the current camera parameters as the prior values (a copy).
 
@@ -85,6 +111,8 @@ class IntrinsicsPriors:
             sigmas: See the class.
             sigma_equal_focal_px: See the class.
             camera_ids: Cameras to take; None means all.
+            camera_sigmas: See the class.
+            camera_sigma_equal_focal_px: See the class.
         """
         ids = list(reconstruction.cameras if camera_ids is None else camera_ids)
         return cls(
@@ -93,6 +121,8 @@ class IntrinsicsPriors:
             },
             sigmas=dict(sigmas or {}),
             sigma_equal_focal_px=sigma_equal_focal_px,
+            camera_sigmas=camera_sigmas,
+            camera_sigma_equal_focal_px=camera_sigma_equal_focal_px,
         )
 
 
@@ -167,7 +197,7 @@ def _rows(
             f"the prior values have {len(values)}"
         )
     rows: list[_Row] = []
-    for name, sigma in priors.sigmas.items():
+    for name, sigma in priors.sigmas_of(camera_id).items():
         if name not in names:
             continue  # another camera model may have it; unknown names raise later
         index = names.index(name)
@@ -181,7 +211,8 @@ def _rows(
             _Row(name, (index,), (1.0,), values[index], _check_sigma(name, sigma))
         )
 
-    if priors.sigma_equal_focal_px is not None:
+    equal_focal = priors.equal_focal_sigma_of(camera_id)
+    if equal_focal is not None:
         focal = list(camera.focal_length_idxs())
         if len(focal) == 2:
             if not options.refine_focal_length:
@@ -189,7 +220,7 @@ def _rows(
                     f"fx = fy tie on camera {camera_id}, but refine_focal_length is "
                     "False: the focal lengths are held fixed"
                 )
-            sigma = _check_sigma("fx - fy", priors.sigma_equal_focal_px)
+            sigma = _check_sigma("fx - fy", equal_focal)
             rows.append(_Row("fx - fy", tuple(focal), (1.0, -1.0), 0.0, sigma))
     return rows
 
@@ -232,7 +263,10 @@ def add_intrinsics_priors(
     known = set()
     for camera_id in priors.values:
         known.update(_param_names(reconstruction.cameras[camera_id]))
-    unknown = sorted(set(priors.sigmas) - known)
+    named = set(priors.sigmas)
+    for own in (priors.camera_sigmas or {}).values():
+        named.update(own)
+    unknown = sorted(named - known)
     if unknown:
         raise ValueError(
             f"no camera has the parameter(s) {unknown}; the names in use are "
