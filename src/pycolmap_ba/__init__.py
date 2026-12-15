@@ -9,9 +9,21 @@ Layers, kept apart on purpose:
 * `pycolmap_ba.geometry` - triangulation, similarity estimation, pose metrics.
 * `pycolmap_ba.georef` - bring a free reconstruction into the world frame
   (alignment from 3D point pairs, and its assessment).
+* `pycolmap_ba.crs` - `ReferenceSystem`: solve in a local metric ENU frame,
+  convert to and from any CRS (ellipsoidal heights).
+* `pycolmap_ba.project` - `Project`, the data of one survey epoch, and one plain
+  function per processing step (constraints, alignment, export) that converts
+  between the project CRS and the bundle frame. `crs` and `project` need the
+  `geo` extra and are not imported here.
 * `pycolmap_ba.plotting` - keypoints, matches, tie points and markers on the
   images; needs the `plot` extra and is not imported here.
 * `pycolmap_ba.utils` - perturbation, printed reports, export.
+
+Dependencies point one way: `core` (with `geometry`) is built on pycolmap and works
+on plain data - dicts, arrays, DataFrames - and imports none of the layers above.
+`crs`, `project`, plotting and the rest are optional layers on top of it; a feature
+that needs a CRS, project metadata or paths belongs in a layer, not in the core.
+`tests/test_core_independence.py` enforces it.
 
 The names below are re-exported for convenience; the submodules remain the
 canonical import path.

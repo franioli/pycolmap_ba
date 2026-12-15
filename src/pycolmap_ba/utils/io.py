@@ -56,6 +56,7 @@ def save_point_cloud_as_ply(
     reconstruction: pycolmap.Reconstruction,
     output_path: Path,
     point_covariances: dict[int, np.ndarray | None] | None = None,
+    positions: np.ndarray | None = None,
     **scalars: np.ndarray,
 ) -> bool:
     """Save the 3D points as a PLY carrying track length and reprojection error.
@@ -76,6 +77,9 @@ def save_point_cloud_as_ply(
             single-number tie-point "Error" Metashape reports in its reference
             panel. A missing id or a non-3x3 entry (point held constant in the
             adjustment) gets NaN.
+        positions: `(N, 3)` coordinates to write instead of the points' own, in
+            the same order - e.g. the points converted to a map CRS. Written in
+            float64 either way, so large coordinates keep their precision.
         **scalars: Extra per-point fields, each `(N,)` in the iteration order of
             `reconstruction.points3D` - e.g. `surface_distance=...` to colour the
             cloud by its residual against a reference surface in CloudCompare.
@@ -84,16 +88,21 @@ def save_point_cloud_as_ply(
         True if open3d reported a successful write.
 
     Raises:
-        ValueError: If a scalar array does not have one entry per point.
+        ValueError: If `positions` or a scalar does not have one entry per point.
     """
     import open3d as o3d
 
     ids = list(reconstruction.points3D.keys())
     points = list(reconstruction.points3D.values())
     cloud = o3d.t.geometry.PointCloud()
-    cloud.point.positions = o3d.core.Tensor(
-        np.array([p.xyz for p in points], np.float32)
+    xyz = (
+        np.array([p.xyz for p in points], np.float64)
+        if positions is None
+        else positions
     )
+    if len(xyz) != len(points):
+        raise ValueError(f"positions has {len(xyz)} rows for {len(points)} points")
+    cloud.point.positions = o3d.core.Tensor(np.asarray(xyz, np.float64))
     cloud.point.colors = o3d.core.Tensor(np.array([p.color for p in points], np.uint8))
     cloud.point.track_length = o3d.core.Tensor(
         np.array([[p.track.length()] for p in points], np.int32)
