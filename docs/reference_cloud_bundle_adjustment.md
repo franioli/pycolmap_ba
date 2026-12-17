@@ -45,6 +45,29 @@ Using $\lambda_i$ as variances measures the patch radius, not the freedom to sli
 and brings the tangential pull back. Because a planar patch is soft tangentially, a
 correspondence only has to find the right patch, not the right point.
 
+**Point-to-plane variant** (Chen & Medioni 1992; Low 2004), the default ICP of the Ames
+Stereo Pipeline (Beyer et al. 2018). Thota et al. (2026, §3.5) use it for DEM
+co-registration as "more robust to outliers than the point-to-point algorithm and thus
+converges faster", citing Li et al. (2020) and Shean et al. (2016). Only the distance
+along the patch normal $n_j$ is penalised:
+
+$$
+r_j=\frac{n_j^\top(X_j-\mu_j)}{\sigma_{\min}},
+\qquad\text{i.e.}\quad \sigma=(\sigma_{\min},\sigma_{\text{slack}},\sigma_{\text{slack}})
+\ \text{for every patch.}
+$$
+
+On an isotropic plane it equals the GICP form, so the gain reported for ICP
+(point-to-point → point-to-plane) is already in the GICP form. The two differ on
+**elongated** patches (narrow strips, ridges, kerbs, scan-line sampling): GICP turns
+$\lambda_2$ into a tangential stiffness, point-to-plane leaves the point free to slide.
+A 0.2 m strip sampled at 0.1 m ($k=20$) gives $\lambda_2/\lambda_3\approx0.17$ and a GICP
+$\sigma_2\approx0.26$ m against $\sigma_{\text{slack}}$. A breakline gets one constraint
+across it instead of two: its normal is arbitrary about the line, but every such plane
+contains the line, so the constraint stays valid. The robust loss acts on the
+perpendicular distance alone. The tangential leak, as a 3-D residual with finite
+$\sigma_{\text{slack}}$, is $(\sigma_{\min}/\sigma_{\text{slack}})^2$.
+
 ## 3. Correspondence
 
 Find correspondences once per pass, never inside a solve: a trust-region solver
@@ -110,6 +133,17 @@ comfortable, $10^6$ ill-conditioned.
 
 ## 8. References
 
+- Y. Chen, G. Medioni, *Object modelling by registration of multiple range images*,
+  Image Vis. Comput. 10(3), 1992.
+- K.-L. Low, *Linear least-squares optimization for point-to-plane ICP surface
+  registration*, TR04-004, UNC Chapel Hill, 2004.
+- R. A. Beyer et al., *The Ames Stereo Pipeline*, Earth Space Sci. 5, 2018.
+- D. E. Shean et al., *An automated, open-source pipeline for mass production of DEMs
+  from very-high-resolution commercial stereo satellite imagery*, ISPRS J. 116, 2016.
+- P. Li, R. Wang, Y. Wang, W. Tao, *Evaluation of the ICP algorithm in 3D point cloud
+  registration*, IEEE Access 8, 2020.
+- V. K. Thota et al., *Digital elevation models and orthomosaics of 1989 aerial imagery
+  of the Western Antarctic Peninsula*, ESSD 18, 597–615, 2026.
 - A. Segal, D. Haehnel, S. Thrun, *Generalized-ICP*, RSS 2009.
 - M. Magnusson, *The Three-Dimensional Normal-Distributions Transform*, PhD thesis,
   Örebro, 2009.

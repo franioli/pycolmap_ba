@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pycolmap
+import pytest
 from synthetic import (
     TOLERANCE,
     camera_centres,
@@ -40,8 +41,9 @@ def _truth_xyz(truth: pycolmap.Reconstruction) -> np.ndarray:
     return np.array([point.xyz for point in truth.points3D.values()])
 
 
+@pytest.mark.parametrize("residual", ["gicp", "point_to_plane"])
 def test_cloud_recovers_datum(
-    truth: pycolmap.Reconstruction, solver: SolverOptions
+    truth: pycolmap.Reconstruction, solver: SolverOptions, residual: str
 ) -> None:
     """Surfaces of varied orientation pull a nearby block back onto the truth."""
     cloud = reference_cloud(truth)
@@ -53,7 +55,7 @@ def test_cloud_recovers_datum(
         block,
         cloud,
         solver=solver,
-        reference_options=ReferenceCloudConstraints(max_dist=0.05),
+        reference_options=ReferenceCloudConstraints(max_dist=0.05, residual=residual),
         max_dist_schedule=[0.1, 0.05],
         on_mismatch="raise",
         compatibility=COMPATIBILITY,
@@ -66,6 +68,23 @@ def test_cloud_recovers_datum(
     assert result.passes[-1]["changed_fraction"] < 0.01
     assert camera_center_rmse(block, camera_centres(truth)) < TOLERANCE
     assert rmse(point_errors(block, truth)) < TOLERANCE
+
+
+def test_point_to_plane_frees_elongated_patch() -> None:
+    """Across a strip narrower than the patch GICP is stiff, point-to-plane free."""
+    x, y = np.meshgrid(np.arange(0.0, 20.0, 0.1), np.arange(0.0, 0.21, 0.1))
+    cloud = ReferenceCloud.from_points(
+        np.c_[x.ravel(), y.ravel(), np.zeros(x.size)], sigma_ref=0.02, sigma_slack=10.0
+    )
+    centre = int(np.argmin(np.hypot(x.ravel() - 10.0, y.ravel() - 0.1)))
+    gicp = cloud.sigmas("gicp")[centre]
+    plane = cloud.sigmas("point_to_plane")[centre]
+
+    assert gicp[1] < 1.0  # stiff across the strip
+    np.testing.assert_allclose(plane, [gicp[0], 10.0, 10.0])
+    cov = cloud.covariances(np.array([centre]), "point_to_plane")[0]
+    normal = cloud.normals[centre]
+    assert np.isclose(normal @ cov @ normal, gicp[0] ** 2)
 
 
 def test_flat_cloud_leaves_horizontal_datum_free(

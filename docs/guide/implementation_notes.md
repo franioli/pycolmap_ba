@@ -50,15 +50,23 @@ How the theory maps onto COLMAP, pyceres and this package. The theory is in
   $\operatorname{chol}(\Sigma^{-1})^\top(x-\mu)$. Check: a point 0.10 m off a plane
   with $\sigma_n=0.02$, $\sigma_t=10$ and an in-plane offset gives $0.5|r|^2=12.5037$
   against 12.5 point-to-plane.
+- `ReferenceCloudConstraints(residual="point_to_plane")` is the same `NormalPrior`
+  with $\Sigma=V\operatorname{diag}(\sigma_{\min}^2,\sigma_{\text{slack}}^2,
+  \sigma_{\text{slack}}^2)V^\top$. A true 1-D residual has no C++ factor in pyceres
+  (`NormalPrior` needs a square, invertible covariance), and a Python cost function
+  would serialise the solve; the rank-3 form leaks $(\sigma_{\min}/\sigma_{\text{slack}})^2$
+  tangentially. `ReferenceCloud.covariances(idx, residual)` gives the matching
+  covariances for `datum_information`.
 - The blocks are bound to `Point3D.xyz`; nothing is added to the reconstruction.
 - `run_cloud_constrained_bundle_adjustment` is the outer loop, with a fresh adjuster
   per pass. `CorrespondenceStats` carries both distances; `summary()` leads with the
   plane distance. `datum_information` measures the datum observability.
 - Gates: `ReferenceCloudConstraints` (`max_dist`, `max_roughness`, `min_track_length`,
-  `min_neighbors`, `robust_loss_scale`). `ReferenceCloud.planarity()` is for
+  `min_neighbors`, `robust_loss_scale`, `residual`). `ReferenceCloud.planarity()` is for
   inspection only.
 - Tests: [`tests/test_reference_cloud.py`](../../tests/test_reference_cloud.py) (datum
-  recovery, flat cloud leaving the horizontal datum free, roughness gate).
+  recovery for both residuals, elongated patch, flat cloud leaving the horizontal datum
+  free, roughness gate).
 
 ## Posterior covariance ([`core/covariance.py`](../../src/pycolmap_ba/core/covariance.py))
 

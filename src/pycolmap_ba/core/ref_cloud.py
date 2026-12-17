@@ -47,6 +47,19 @@ free to slide); a breakline is stiff in two directions and free along the line;
 an isotropic blob (vegetation, noise) goes fully slack and contributes nothing,
 and is better removed with the `max_roughness` gate anyway.
 
+Point-to-plane alternative
+--------------------------
+`ReferenceCloudConstraints.residual = "point_to_plane"` keeps the same normal
+sigma `sigma_min` but sets *both* tangential sigmas to `sigma_slack` for every
+patch, whatever its eigenvalue structure: only the distance along the patch
+normal is penalised (Chen & Medioni 1992; the default of ASP `pc_align`). On an
+isotropic plane the two residuals coincide. They differ where the patch is
+elongated - a narrow strip, a ridge, a kerb, anisotropic scan-line sampling -
+for which GICP turns the middle eigenvalue into a tangential stiffness of
+decimetres, and point-to-plane leaves the point free to slide. A breakline gets
+one constraint across it instead of two. Still a `NormalPrior`, so the
+residual stays in C++; the tangential leak is `(sigma_min / sigma_slack)^2`.
+
 Because a planar patch is soft tangentially, the correspondence only has to find
 the right *surface patch*, not the right *point* - which is why correspondences
 can be refreshed rarely (see `bundle.run_cloud_constrained_bundle_adjustment`)
@@ -71,7 +84,7 @@ tie-point residuals unweighted, so every sigma here is divided by
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, get_args
 
 import numpy as np
 import pyceres
@@ -84,9 +97,13 @@ __all__ = [
     "DatumInformation",
     "ReferenceCloud",
     "ReferenceCloudConstraints",
+    "ReferenceResidual",
     "add_reference_cloud_constraints",
     "datum_information",
 ]
+
+# "gicp": sigmas from the patch eigenvalues; "point_to_plane": normal only.
+ReferenceResidual = Literal["gicp", "point_to_plane"]
 
 # Chunk size for the neighbourhood pass. k=20 neighbours of 250k points is
 # 250k x 21 x 3 float64 = 126 MB; chunking keeps a 10M-point cloud in bounds.
@@ -171,19 +188,23 @@ class ReferenceCloud:
         """
         return np.sqrt(self.eigenvalues[:, 0])
 
-    def sigmas(self) -> np.ndarray:
+    def sigmas(self, residual: ReferenceResidual = "gicp") -> np.ndarray:
         """`(N, 3)` per-axis sigmas of the constraint, metres, ascending order.
 
-        Interpolates geometrically between the across-surface uncertainty
+        GICP interpolates geometrically between the across-surface uncertainty
         `sigma_min = sqrt(sigma_ref^2 + lambda_1)` and `sigma_slack`, using
         `t_i = sqrt((lambda_i - lambda_1) / (lambda_3 - lambda_1))` as the blend.
         See the module docstring for why the eigenvalues are not used as
-        variances directly.
+        variances directly. Point-to-plane is `(sigma_min, sigma_slack,
+        sigma_slack)` for every patch.
         """
         lam = np.maximum(self.eigenvalues, 0.0)
         smallest = lam[:, 0:1]
         spread = lam[:, 2:3] - smallest
         sigma_min = np.sqrt(self.sigma_ref**2 + smallest)
+        if residual == "point_to_plane":
+            slack = np.full((len(self), 2), self.sigma_slack)
+            return np.hstack([np.minimum(sigma_min, self.sigma_slack), slack])
         # A patch with no spread is directionless - a blob or a duplicate point.
         # Going fully slack makes it contribute nothing, which is the safe
         # reading of "this neighbourhood tells us nothing about the surface".
@@ -193,19 +214,22 @@ class ReferenceCloud:
         ratio = np.maximum(self.sigma_slack / sigma_min, 1.0)
         return np.minimum(sigma_min * ratio ** np.sqrt(blend), self.sigma_slack)
 
-    def covariances(self, idx: np.ndarray | None = None) -> np.ndarray:
-        """Build the `(M, 3, 3)` GICP covariances, optionally for a subset.
+    def covariances(
+        self, idx: np.ndarray | None = None, residual: ReferenceResidual = "gicp"
+    ) -> np.ndarray:
+        """Build the `(M, 3, 3)` constraint covariances, optionally for a subset.
 
         Args:
             idx: Indices to build. None builds all `N`, which for a large cloud
                 is a lot of memory - pass the matched subset instead.
+            residual: `"gicp"` or `"point_to_plane"`, see `sigmas`.
 
         Returns:
             `(M, 3, 3)` symmetric positive-definite covariances, metres squared.
         """
         sel = slice(None) if idx is None else idx
         vec = self.eigenvectors[sel]
-        var = self.sigmas()[sel] ** 2
+        var = self.sigmas(residual)[sel] ** 2
         return (vec * var[:, None, :]) @ np.swapaxes(vec, -1, -2)
 
     @classmethod
@@ -398,6 +422,9 @@ class ReferenceCloudConstraints:
         robust_loss_scale: Cauchy scale, in whitened (sigma) units, so ~2 means
             "start downweighting past 2 sigma". None uses a plain L2 loss, which
             lets a single gross correspondence drag the datum.
+        residual: `"gicp"` (default) constrains each direction by the patch's
+            eigenvalue structure; `"point_to_plane"` constrains only the
+            distance along the patch normal. See the module docstring.
     """
 
     max_dist: float = 0.5
@@ -405,10 +432,16 @@ class ReferenceCloudConstraints:
     min_neighbors: int = 6
     max_roughness: float | None = None
     robust_loss_scale: float | None = 2.0
+    residual: ReferenceResidual = "gicp"
 
     def __post_init__(self) -> None:
         if self.max_dist <= 0:
             raise ValueError("max_dist must be positive")
+        if self.residual not in get_args(ReferenceResidual):
+            raise ValueError(
+                f"residual must be one of {get_args(ReferenceResidual)}, "
+                f"got {self.residual!r}"
+            )
 
 
 @dataclass
@@ -677,7 +710,9 @@ def add_reference_cloud_constraints(
     matched = ref_idx[rows]
     # Scale into tie-point sigma units: the whole objective is multiplied by
     # sigma_tie^2, which leaves COLMAP's unweighted tie-point blocks untouched.
-    covs = covs_in_tie_units(cloud.covariances(matched), tie_points_sigma_px)
+    covs = covs_in_tie_units(
+        cloud.covariances(matched, options.residual), tie_points_sigma_px
+    )
     means = cloud.mu[matched]
     robust = (
         pyceres.CauchyLoss(options.robust_loss_scale)

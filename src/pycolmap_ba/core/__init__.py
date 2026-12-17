@@ -59,6 +59,7 @@ from .ref_cloud import (
     DatumInformation,
     ReferenceCloud,
     ReferenceCloudConstraints,
+    ReferenceResidual,
     add_reference_cloud_constraints,
     datum_information,
 )
@@ -77,6 +78,7 @@ __all__ = [
     "MarkerConstraints",
     "ReferenceCloud",
     "ReferenceCloudConstraints",
+    "ReferenceResidual",
     "SolverOptions",
     "VarianceFactor",
     "add_camera_pose_constraints",
