@@ -19,6 +19,10 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM ${COLMAP_IMAGE} AS builder
 
 ARG BUILD_JOBS=4
+# Commit (or tag) of COLMAP to build the bindings from. Empty: the release tag
+# matching the version in the base image. Set it when the base image is built from
+# an untagged commit (version x.y.z.dev0).
+ARG COLMAP_REF=
 ENV DEBIAN_FRONTEND=noninteractive
 
 # COLMAP's own build dependencies (docker/Dockerfile in its repo), plus the CUDA
@@ -50,8 +54,10 @@ COPY --from=uv /uv /usr/local/bin/uv
 RUN version=$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' \
         /usr/local/share/colmap/colmap-config-version.cmake) && \
     echo "COLMAP ${version} in the base image" && \
-    git clone --depth 1 --branch "${version}" \
-        https://github.com/colmap/colmap.git /src/colmap && \
+    ref="${COLMAP_REF:-${version}}" && \
+    git init -q /src/colmap && \
+    git -C /src/colmap fetch -q --depth 1 https://github.com/colmap/colmap.git "${ref}" && \
+    git -C /src/colmap checkout -q FETCH_HEAD && \
     cd /usr/local/include/colmap && \
     find . -name '*.h' -not -path './thirdparty/*' | sort > /tmp/headers && \
     test -s /tmp/headers && \

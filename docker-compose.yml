@@ -17,6 +17,7 @@ services:
       # otherwise the default in docker/Dockerfile applies.
       args:
         - COLMAP_IMAGE
+        - COLMAP_REF
         - EXTRAS
         - WITH_CUDNN
         - BUILD_JOBS
