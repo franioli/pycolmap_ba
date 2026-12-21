@@ -461,6 +461,11 @@ class BundleResult:
         )
 
 
+# COLMAP main (4.3) removed gauge fixing (colmap#5021, #5136): a free network is left
+# to the damping of the solver. Older versions have `BundleAdjustmentGauge`.
+HAS_GAUGE_API = hasattr(pycolmap, "BundleAdjustmentGauge")
+
+
 def build_config(
     reconstruction: pycolmap.Reconstruction,
     constant_intrinsics: bool = False,
@@ -488,6 +493,12 @@ def build_config(
         for camera_id in reconstruction.cameras:
             config.set_constant_cam_intrinsics(camera_id)
     if gauge is not None:
+        if not HAS_GAUGE_API:
+            raise RuntimeError(
+                "this pycolmap has no gauge fixing (removed in COLMAP 4.3); pin poses "
+                "or points with `set_constant_rig_from_world_pose` or "
+                "`add_constant_point`"
+            )
         config.fix_gauge(gauge)
     return config
 
@@ -552,7 +563,7 @@ def _run_bundle_adjustment_once(
         markers is not None or camera_poses is not None or reference_cloud is not None
     )
     gauge = solver.gauge
-    if gauge is None and not anchored:
+    if gauge is None and not anchored and HAS_GAUGE_API:
         gauge = pycolmap.BundleAdjustmentGauge.TWO_CAMS_FROM_WORLD
 
     config = build_config(
