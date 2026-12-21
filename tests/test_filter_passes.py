@@ -66,6 +66,10 @@ def test_max_passes_caps_the_number_of_solves() -> None:
     assert len(result.filter_passes) <= 2
 
 
+@pytest.mark.skipif(
+    not hasattr(pycolmap, "BundleAdjustmentGauge"),
+    reason="COLMAP >= 4.3 has no gauge fixing: a free network has no covariance",
+)
 def test_covariance_comes_from_a_solve_of_the_final_points() -> None:
     """The covariance is estimated, and the removed observations are still counted."""
     rec = _with_outliers()
