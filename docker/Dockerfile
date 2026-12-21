@@ -76,6 +76,19 @@ RUN CMAKE_PREFIX_PATH=/usr/local CMAKE_BUILD_PARALLEL_LEVEL=${BUILD_JOBS} \
         -C cmake.define.CMAKE_CUDA_ARCHITECTURES=75 \
         /src/colmap
 
+# pyceres from source, when PYCERES_REF is set (commit or tag of cvg/pyceres). The PyPI
+# wheel is built with pybind11 2 and cannot exchange types with a pycolmap built with
+# pybind11 3 (COLMAP main): `bundle_adjuster.problem` then fails with "Unregistered
+# type : ceres::Problem". pyceres 2.7 (main) uses pybind11 3.1.
+ARG PYCERES_REF=
+RUN if [ -n "${PYCERES_REF}" ]; then \
+        git init -q /src/pyceres && \
+        git -C /src/pyceres fetch -q --depth 1 https://github.com/cvg/pyceres.git "${PYCERES_REF}" && \
+        git -C /src/pyceres checkout -q FETCH_HEAD && \
+        CMAKE_BUILD_PARALLEL_LEVEL=${BUILD_JOBS} \
+        uv build --wheel --python /usr/bin/python3 --out-dir /wheels /src/pyceres; \
+    fi
+
 #
 # Runtime: the official image plus Python, cuDNN and the project environment.
 #
@@ -134,7 +147,10 @@ RUN --mount=type=bind,from=builder,source=/wheels,target=/tmp/wheels \
         $(for extra in ${extras}; do printf -- '--extra %s ' "${extra}"; done) \
         -o /tmp/requirements.txt && \
     uv venv /opt/venv --python /usr/bin/python3 && \
-    uv pip install -r /tmp/requirements.txt /tmp/wheels/pycolmap-*.whl
+    uv pip install -r /tmp/requirements.txt /tmp/wheels/pycolmap-*.whl && \
+    if ls /tmp/wheels/pyceres-*.whl >/dev/null 2>&1; then \
+        uv pip install --reinstall --no-deps /tmp/wheels/pyceres-*.whl; \
+    fi
 
 # Editable, so a bind mount of the repo on /workspace takes over the sources.
 COPY --chown=app src ./src
