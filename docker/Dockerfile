@@ -50,7 +50,9 @@ RUN cuda=$(echo "${CUDA_VERSION}" | cut -d. -f1,2 | tr . -) && \
 COPY --from=uv /uv /usr/local/bin/uv
 
 # Check out the source of the exact COLMAP release in the image, and refuse to
-# build if its headers differ from the installed ones.
+# build if its headers differ from the installed ones. Headers generated at
+# configure time from a .h.in template (e.g. util/caspar_config.h) have no source
+# counterpart and are skipped.
 RUN version=$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' \
         /usr/local/share/colmap/colmap-config-version.cmake) && \
     echo "COLMAP ${version} in the base image" && \
@@ -62,6 +64,7 @@ RUN version=$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' \
     find . -name '*.h' -not -path './thirdparty/*' | sort > /tmp/headers && \
     test -s /tmp/headers && \
     while read -r header; do \
+        [ -e "/src/colmap/src/colmap/${header}.in" ] && continue; \
         cmp -s "${header}" "/src/colmap/src/colmap/${header}" || \
             { echo "header mismatch: ${header}"; exit 1; }; \
     done < /tmp/headers
