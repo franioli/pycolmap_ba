@@ -10,6 +10,7 @@ dependencies = [
     "pyceres>=2.6",
     "pycolmap>=4.2.0.dev0",
     "pyproj>=3.8.0",
+    "scipy>=1.14",
     "matplotlib>=3.11.1",
     "opencv-python-headless>=5.0.0.93",
 ]

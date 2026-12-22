@@ -40,9 +40,11 @@ from .core import (
     MarkerConstraints,
     ReferenceCloud,
     ReferenceCloudConstraints,
+    ResectionResult,
     SolverOptions,
     run_bundle_adjustment,
     run_cloud_constrained_bundle_adjustment,
+    space_resection,
 )
 from .utils import (
     FilterOptions,
@@ -63,6 +65,7 @@ __all__ = [
     "MarkerConstraints",
     "ReferenceCloud",
     "ReferenceCloudConstraints",
+    "ResectionResult",
     "SolverOptions",
     "accuracy_report",
     "banner",
@@ -73,5 +76,6 @@ __all__ = [
     "georef",
     "run_bundle_adjustment",
     "run_cloud_constrained_bundle_adjustment",
+    "space_resection",
     "utils",
 ]

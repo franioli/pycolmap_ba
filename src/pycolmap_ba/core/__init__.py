@@ -14,6 +14,7 @@ Solving:
 
 * `bundle`       - assemble and solve **one** adjustment
 * `cloud_bundle` - alternate solving with reference-cloud re-correspondence
+* `resection`    - the pose of a single image from control points (scipy)
 
 `covariance` covers both ends of the weighting convention every constraint
 above shares: `cov_in_tie_units`/`covs_in_tie_units` whiten a constraint going
@@ -67,6 +68,7 @@ from .ref_cloud_iter_bundle import (
     CloudAlignmentError,
     run_cloud_constrained_bundle_adjustment,
 )
+from .resection import ResectionResult, space_resection
 
 __all__ = [
     "BundleResult",
@@ -79,6 +81,7 @@ __all__ = [
     "ReferenceCloud",
     "ReferenceCloudConstraints",
     "ReferenceResidual",
+    "ResectionResult",
     "SolverOptions",
     "VarianceFactor",
     "add_camera_pose_constraints",
@@ -99,6 +102,7 @@ __all__ = [
     "run_bundle_adjustment",
     "run_cloud_constrained_bundle_adjustment",
     "_solve_to_convergence",
+    "space_resection",
     "std_norm",
     "variance_factor",
 ]

@@ -649,6 +649,23 @@ def _run_bundle_adjustment_once(
     marker_xyz: dict[str, np.ndarray] = {}
 
     if markers is not None:
+        # COLMAP sets up (quaternion manifold, constant intrinsics) only the images
+        # with tie points. A marker in any other one gives a wrong pose silently.
+        marked = set(markers.observations.image_name)
+        alone = [
+            image.name
+            for image in reconstruction.images.values()
+            if image.name in marked
+            and image.has_pose
+            and not problem.has_parameter_block(
+                reconstruction.frames[image.frame_id].rig_from_world.params
+            )
+        ]
+        if alone:
+            raise ValueError(
+                f"images with markers but no tie points in the bundle: {alone}. "
+                "Remove their marks, or use `space_resection` for their pose"
+            )
         (
             marker_xyz,
             residual_blocks["marker_image"],

@@ -54,12 +54,14 @@ The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth:
 Guide:
 - [Building a Project](docs/project.md)
 - [Intrinsics priors: usage](docs/guide/intrinsics_priors.md)
+- [Space resection: usage](docs/guide/space_resection.md)
 - [Implementation notes](docs/guide/implementation_notes.md): how the theory maps onto COLMAP and pyceres
 - [Building pycolmap with ONNX](docs/building_pycolmap_onnx.md)
 - [Docker image](docs/docker.md)
 
 Background (theory):
 - [Bundle adjustment with ground control points](docs/gcp_bundle_adjustment.md)
+- [Space resection of a single image](docs/space_resection.md)
 - [Priors on the intrinsics](docs/intrinsics_priors.md)
 - [Reference-cloud constraints](docs/reference_cloud_bundle_adjustment.md)
 - [Posterior covariance](docs/posterior_covariance.md)
