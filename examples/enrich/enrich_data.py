@@ -145,7 +145,8 @@ def cam_from_world(images: pd.DataFrame) -> dict:
 
     poses = {}
     for r in images.itertuples():
-        rot = pycolmap.Rotation3d(np.array([r.qx, r.qy, r.qz, r.qw], dtype=float))
+        quat = np.array([r.qx, r.qy, r.qz, r.qw], dtype=float)
+        rot = pycolmap.Rotation3d(quat / np.linalg.norm(quat))  # rounded in the file
         R = BLENDER_TO_OPENCV @ rot.matrix().T
         center = np.array([r.x, r.y, r.z], dtype=float)
         poses[r.image_name] = pycolmap.Rigid3d(pycolmap.Rotation3d(R), -R @ center)

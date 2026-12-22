@@ -65,3 +65,24 @@ the same model as the images). It tests the estimator, not robustness on real da
 |---|---|---|
 | plane only | tx, ty, rz, scale ≈ 30 mm | tz, rx, ry ≈ 0.4 mm |
 | plane + 2 façades | none | all ≤ 18 mm, most < 1 mm |
+
+## Benchmark, quick subsets
+
+One survey realisation (seed 0), December 2026; code and cases in
+[benchmarks/enrich](../../benchmarks/enrich/README.md), all values in its `reference/`
+folder. RMSE in mm, check points and camera centres against the exact truth.
+
+| Case | aerial-nadir: check 3D | centres | statue-half: check 3D | centres |
+|---|---|---|---|---|
+| GCP | 106.6 | 58.8 | 1.4 | 7.9 |
+| GCP, 5 % of the marks 50 px off | 105.1 | 57.9 | 1.4 | 7.9 |
+| GNSS | 131.7 | 47.2 | 1.2 | 3.8 |
+| reference cloud only | 131.1 | 13.6 | 0.2 | 0.9 |
+| GCP, GNSS, cloud, focal free | 91.1 | 12.6 | 0.3 | 0.8 |
+
+- The aerial check points are seen in few images with 1 px marks: their error is mostly
+  that of their own triangulation, as the camera centres show.
+- **Posterior covariance.** The squared error of the check points over its predicted
+  variance is 1.04 (aerial, GCP), and 0.98 for the centres from space resection: the
+  covariances predict the real errors. With a reference cloud they are optimistic (2.6
+  for the aerial centres, 28 for the statue's), because the matches are not independent.

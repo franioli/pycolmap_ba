@@ -2,6 +2,10 @@ data/
 sandbox/
 examples/enrich/data
 examples/enrich/outputs/
+benchmarks/data/
+
+# ENRICH datasets and everything the benchmark derives from them
+benchmarks/data/
 :memory:.ses
 
 # COLMAP's glog output, written next to whatever ran the pipeline
