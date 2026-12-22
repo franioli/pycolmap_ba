@@ -27,10 +27,9 @@ result = run_bundle_adjustment(
 
 Reading the result:
 
-- `result.n_blocks["intrinsics_prior"]`: one block, one residual, per row.
+- `result.n_equations("intrinsics_prior")`: the number of observation rows. They form
+  one residual block per camera (`result.n_blocks`).
 - `block_report(rec, result)`: prior, estimate, difference in sigmas, and posterior
   next to prior sigma, per row.
 - `result.intrinsics_covariances()`: posterior covariance of each camera over its free
   parameters (a DataFrame by `params_info` name), marginal.
-
-`variance_factor`, and so the report's sigma0, needs pycolmap >= 4.3.

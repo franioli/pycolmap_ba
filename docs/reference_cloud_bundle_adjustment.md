@@ -74,8 +74,12 @@ Find correspondences once per pass, never inside a solve: a trust-region solver
 assumes a fixed cost, and changing it between evaluations makes steps incomparable.
 Alternate as in ICP: freeze correspondences, solve to convergence, search again.
 
+- **One pass is not enough** unless the block is already aligned: it uses the patches
+  nearest to the starting position. On a curved surface, a block 0.1 units and 2° off
+  keeps an error of 9.9e-3 units after one pass and 0.3e-3 once settled.
 - **Converged** when the assignment stops changing (the fraction of tie points whose
-  patch changed), not when the cost does.
+  patch changed), not when the cost does. Points at the edge of the gate can enter and
+  leave it in turn forever, so matching the pass before last counts as settled.
 - **Report the distance to the local plane,** not to the matched sample: the latter
   has a floor of about half the point spacing and hides both convergence and
   divergence.
@@ -115,15 +119,24 @@ survey noise and, through $\sigma_{\min}$, increases the tangential leak.
 $\sigma_{\text{slack}}/\sigma_{\text{ref}}$ is the dynamic range: 500–1000 is
 comfortable, $10^6$ ill-conditioned.
 
-## 6. Pitfalls
+## 6. Pre-alignment
+
+ICP needs a start. Matching the centroids of the two clouds brings a distant block near,
+but assumes that both cover the same ground: with a cloud four times larger than the
+block it moved an aligned block 165 m away. So the current position is tried too, and
+the better fit kept; when both fit equally (a flat scene), the current one.
+
+## 7. Pitfalls
 
 1. Eigenvalues as variances: tangential pull, while the block still looks converged.
 2. Point-to-sample distance as fit quality.
 3. Correspondences refreshed inside the solve.
 4. A fixed datum assumed from many constraints: density is not diversity.
 5. Constraining before aligning: from an arbitrary datum every correspondence is noise.
+6. The posterior covariance taken literally: each match counts as independent, but
+   neighbouring points share patches and the systematic errors of the cloud.
 
-## 7. Alternatives
+## 8. Alternatives
 
 | Approach | Appeal | Cost |
 |---|---|---|
@@ -131,7 +144,7 @@ comfortable, $10^6$ ill-conditioned.
 | point-to-mesh | exact surface distance | needs a meshable reference |
 | image-space depth | couples to the intrinsics directly | correspondence must follow the poses |
 
-## 8. References
+## 9. References
 
 - Y. Chen, G. Medioni, *Object modelling by registration of multiple range images*,
   Image Vis. Comput. 10(3), 1992.

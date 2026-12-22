@@ -9,7 +9,10 @@ built on top of it.
 
 - Core code must not import `crs`, `project`, `collimation`, `georef`, `plotting`,
   `utils`, or pyproj / open3d / any optional extra. Dependencies point one way: layers on top
-  import the core, never the reverse.
+  import the core, never the reverse. The one exception: `ref_cloud` imports open3d
+  inside its functions, for the nearest-neighbour search.
+- Never add a cost function written in Python: on a real block it deadlocks
+  (`docs/guide/implementation_notes.md`).
 - Everything else is an optional layer: reference systems (`crs`), the
   `Project` data container and its step functions (`project`), alignment
   (`georef`), plotting, export, reports. A new feature that needs project

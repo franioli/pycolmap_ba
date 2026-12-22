@@ -185,6 +185,7 @@ All are set in `.env` (see `.env.example`) or overridden as shown above.
 | `COMPOSE_FILE` | every command | base file | which compose files to load |
 | `EXTRAS` | build | `cloud` | Python extras to install, see below |
 | `COLMAP_IMAGE` | build | 4.2.1 by digest | base image |
+| `COLMAP_REF`, `PYCERES_REF` | build | | **experimental**: build the bindings from a commit of COLMAP main and of pyceres. The package supports COLMAP 4.2 only, and the pins in `pyproject.toml` do not apply in the image |
 | `WITH_CUDNN` | build | `1` | `0` leaves out cuDNN (~1 GB) on machines without a GPU |
 | `BUILD_JOBS` | build | `4` | parallel compile jobs; lower it if the build is killed |
 

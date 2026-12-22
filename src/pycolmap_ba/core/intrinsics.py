@@ -6,19 +6,18 @@ the *same* Ceres problem as the tie points, as extra observation equations
 weighting convention). A tied `fx = fy` is the observation `fx - fy = 0` with its
 own, very small sigma.
 
-Why a Python cost function, and why one block per row
------------------------------------------------------
-pyceres exposes Ceres's `NormalPrior` only over a *whole* parameter block with an
-invertible covariance, i.e. one row for every parameter of the camera. Filler
-rows for the parameters without a prior would sit next to a tiny `fx = fy` sigma
-and make the information matrix ill-conditioned. A one-row linear cost function
-is exact instead: only the real rows exist, and the redundancy count is right.
-It runs in Python, but there are a handful of rows per camera, so the GIL does
-not matter here (it does for the thousands of marker blocks in `gcp.py`, which
-is why those use the C++ factor).
+One C++ block per camera
+------------------------
+The rows of a camera go together into one `pyceres.factors.NormalPrior`, whose
+information matrix is `sum_i a_i a_i^T / sigma_i^2` over the rows `a_i . x = b_i`.
+It covers the whole parameter vector and must be invertible, so the directions no
+row observes get a filler sigma of 1e4 (px, or dimensionless): no information in
+practice, and not counted in the redundancy (`BundleResult.n_equations`).
 
-Every block holds exactly one residual, so `BundleResult.residuals` and the
-report treat the group like any other.
+It must not be a cost function written in Python. `BundleAdjuster.solve` holds the
+GIL while it runs, and COLMAP uses several threads from 50,000 residuals on: the
+worker that evaluates a Python cost then waits for the GIL forever. Small problems
+run on one thread and hide it.
 """
 
 from __future__ import annotations
@@ -32,12 +31,19 @@ import pandas as pd
 import pyceres
 import pycolmap
 
+from .common import check_sigma
+from .covariance import covs_in_tie_units
+
 __all__ = [
     "IntrinsicsPriors",
     "add_intrinsics_priors",
     "intrinsics_covariances",
     "intrinsics_prior_table",
 ]
+
+
+# Sigma of the parameters without a prior: far above what any block leaves open.
+_FILLER_SIGMA = 1e4
 
 
 @dataclass(repr=False)
@@ -159,31 +165,6 @@ class _Row:
     sigma: float
 
 
-class _LinearPrior(pyceres.CostFunction):
-    """One whitened linear residual over a camera's parameter block."""
-
-    def __init__(self, n_params: int, row: _Row, weight: float) -> None:
-        super().__init__()
-        self.set_num_residuals(1)
-        self.set_parameter_block_sizes([n_params])
-        self._indices = np.array(row.indices)
-        self._coeffs = np.array(row.coeffs, dtype=float)
-        self._target = row.target
-        self._weight = weight
-
-    def Evaluate(  # noqa: N802 - the name pyceres looks up
-        self, parameters: Any, residuals: Any, jacobians: Any
-    ) -> bool:
-        """Residual `weight * (coeffs . x[indices] - target)`; constant Jacobian."""
-        x = np.asarray(parameters[0])
-        residuals[0] = self._weight * (self._coeffs @ x[self._indices] - self._target)
-        if jacobians is not None and jacobians[0] is not None:
-            jacobian = jacobians[0].reshape(-1)  # (1, n) row-major
-            jacobian[:] = 0.0
-            jacobian[self._indices] = self._weight * self._coeffs
-        return True
-
-
 def _param_names(camera: pycolmap.Camera) -> list[str]:
     return [name.strip() for name in camera.params_info.split(",")]
 
@@ -195,13 +176,6 @@ def _group(camera: pycolmap.Camera, index: int) -> str:
     if index in camera.principal_point_idxs():
         return "refine_principal_point"
     return "refine_extra_params"
-
-
-def _check_sigma(name: str, sigma: float) -> float:
-    sigma = float(sigma)
-    if not np.isfinite(sigma) or sigma <= 0:
-        raise ValueError(f"sigma of {name!r} must be positive and finite, got {sigma}")
-    return sigma
 
 
 def _rows(
@@ -229,9 +203,8 @@ def _rows(
                 f"prior on {name!r} of camera {camera_id}, but {flag} is False: the "
                 "parameter is held fixed and the prior would do nothing"
             )
-        rows.append(
-            _Row(name, (index,), (1.0,), values[index], _check_sigma(name, sigma))
-        )
+        check_sigma(sigma, f"sigma of {name!r}")
+        rows.append(_Row(name, (index,), (1.0,), values[index], float(sigma)))
 
     equal_focal = priors.equal_focal_sigma_of(camera_id)
     if equal_focal is not None:
@@ -242,8 +215,10 @@ def _rows(
                     f"fx = fy tie on camera {camera_id}, but refine_focal_length is "
                     "False: the focal lengths are held fixed"
                 )
-            sigma = _check_sigma("fx - fy", equal_focal)
-            rows.append(_Row("fx - fy", tuple(focal), (1.0, -1.0), 0.0, sigma))
+            check_sigma(equal_focal, "sigma of 'fx - fy'")
+            rows.append(
+                _Row("fx - fy", tuple(focal), (1.0, -1.0), 0.0, float(equal_focal))
+            )
     return rows
 
 
@@ -255,10 +230,10 @@ def add_intrinsics_priors(
     tie_points_sigma_px: float,
     retained: list[Any],
     camera_ids: Sequence[int] | None = None,
-) -> list[Any]:
+) -> tuple[list[Any], int]:
     """Add the intrinsics observation rows to an existing problem.
 
-    Each row is one residual block over the camera's `params`, which is COLMAP's
+    The rows of a camera form one residual block over its `params`, which is COLMAP's
     own parameter block (a live view), so COLMAP's manifold that freezes the
     non-refined intrinsics applies to it too.
 
@@ -274,7 +249,8 @@ def add_intrinsics_priors(
             (no observation in the problem) gets no rows.
 
     Returns:
-        The residual-block ids added.
+        `(blocks, n_rows)`: the residual-block ids, one per camera with a prior, and
+        the number of observation rows in them, fillers excluded.
 
     Raises:
         ValueError: A prior targets a parameter that is not refined, a sigma is
@@ -296,18 +272,47 @@ def add_intrinsics_priors(
         )
 
     blocks: list[Any] = []
+    n_rows = 0
     for camera_id in ids:
         camera = reconstruction.cameras[camera_id]
         rows = _rows(camera_id, camera, priors, options)
-        if not problem.has_parameter_block(camera.params):
+        if not rows or not problem.has_parameter_block(camera.params):
             continue
-        for row in rows:
-            cost = _LinearPrior(
-                len(camera.params), row, tie_points_sigma_px / row.sigma
-            )
-            retained.append(cost)
-            blocks.append(problem.add_residual_block(cost, None, [camera.params]))
-    return blocks
+        mean, covariance = _normal_prior(np.array(camera.params, dtype=float), rows)
+        cost = pyceres.factors.NormalPrior(
+            mean, covs_in_tie_units(covariance, tie_points_sigma_px)
+        )
+        retained.append(cost)
+        blocks.append(problem.add_residual_block(cost, None, [camera.params]))
+        n_rows += len(rows)
+    return blocks, n_rows
+
+
+def _normal_prior(
+    params: np.ndarray, rows: list[_Row]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and covariance of a Gaussian equivalent to the observation rows.
+
+    Args:
+        params: Current parameters, the mean of those no row observes (frozen ones
+            then have no residual).
+        rows: The observations.
+    """
+    n = len(params)
+    a = np.zeros((len(rows), n))
+    for k, row in enumerate(rows):
+        a[k, list(row.indices)] = row.coeffs
+    b = np.array([row.target for row in rows])
+    weight = np.array([row.sigma for row in rows]) ** -2.0
+    information = (a.T * weight) @ a
+    # Fillers only where the rows say nothing, so a real sigma is never altered: the
+    # null space of `a`, by eigenvectors of the unweighted a^T a.
+    values, vectors = np.linalg.eigh(a.T @ a)
+    null = vectors[:, values < 1e-9]
+    information += null @ null.T / _FILLER_SIGMA**2
+    covariance = np.linalg.inv(information)
+    mean = params + covariance @ (a.T @ (weight * (b - a @ params)))
+    return mean, (covariance + covariance.T) / 2
 
 
 def intrinsics_prior_table(

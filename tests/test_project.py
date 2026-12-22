@@ -30,8 +30,8 @@ from pycolmap_ba.project import (  # noqa: E402
     build_intrinsics_priors,
     build_marker_constraints,
     export,
-    marker_uv_to_table,
 )
+from pycolmap_ba.utils.marks import marks_table  # noqa: E402
 
 UTM = np.array([[416832.5, 5091550.5, 1934.3], [416336.6, 5091226.9, 1958.3]])
 ORIGIN = (7.917710693874493, 45.95325462809565, 2121.172)
@@ -248,7 +248,7 @@ def test_start_empty_then_add(tmp_path) -> None:
     assert project.control_names == ["G1"] and project.check_names == ["G2"]
     assert project.markers[0].sigma_xyz == (0.05, 0.05, 0.1)
     assert project.markers[0].sigma_uv == 1.0 and project.markers[1].sigma_uv is None
-    pd.testing.assert_frame_equal(marker_uv_to_table(project.markers), marks)
+    pd.testing.assert_frame_equal(marks_table(project.markers), marks)
 
     with pytest.raises(ValueError, match="duplicate names in images"):
         project.add_images_from_csv(tmp_path / "image_xyz.csv")

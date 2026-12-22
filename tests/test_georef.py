@@ -10,6 +10,7 @@ from synthetic import TOLERANCE, camera_centres, marker_positions, project_marke
 from pycolmap_ba.geometry import (
     camera_center_rmse,
     estimate_similarity,
+    rotation_error_deg,
     transform_points,
     triangulate_points,
     umeyama,
@@ -131,3 +132,14 @@ def test_assess_alignment_flags_a_wrong_coordinate(
     )
     assert abs(report.loc["M1", "dZ"] - 0.25) < 1e-6  # world - estimate
     assert report.drop(index="M1").d3D.max() < TOLERANCE
+
+
+@pytest.mark.parametrize("angle", [1e-4, 0.01, 90.0, 179.9])
+def test_rotation_error_of_rounded_matrices(angle: float) -> None:
+    """Rounding the matrices must not hide a small rotation."""
+    axis = np.array([1.0, 2.0, -1.0]) / np.sqrt(6)
+    turn = pycolmap.Rotation3d(axis * np.deg2rad(angle)).matrix()
+    reference = pycolmap.Rotation3d(np.array([0.3, -0.5, 0.2])).matrix()
+    # Slightly larger than a rotation, as from a quaternion rounded to 1e-7.
+    estimated = turn @ reference * (1 + 2e-7)
+    assert rotation_error_deg(estimated, reference) == pytest.approx(angle, rel=1e-5)

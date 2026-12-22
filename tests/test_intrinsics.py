@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
+import pyceres
 import pycolmap
 import pytest
 
@@ -13,6 +17,7 @@ from pycolmap_ba import (
     run_bundle_adjustment,
 )
 from pycolmap_ba.core import intrinsics_prior_table, variance_factor
+from pycolmap_ba.core.intrinsics import _normal_prior, _rows
 
 F = 1280.0
 
@@ -70,7 +75,7 @@ def test_tight_prior_holds_the_focal_against_the_data() -> None:
 
     result = _solve(rec, priors)
 
-    assert result.n_blocks["intrinsics_prior"] == 2
+    assert result.n_equations("intrinsics_prior") == 2
     np.testing.assert_allclose(_focals(rec), start, atol=0.1)
 
 
@@ -98,7 +103,7 @@ def test_tied_focals_become_equal_even_against_the_data() -> None:
 
 
 def test_bookkeeping_counts_every_row() -> None:
-    """Rows are blocks of one residual each, and each is one equation."""
+    """One block per camera, but each row is one equation."""
     rec = _scaled(_block(), 1.002, 1.002)
     priors = IntrinsicsPriors.from_reconstruction(
         rec,
@@ -108,17 +113,51 @@ def test_bookkeeping_counts_every_row() -> None:
 
     result = _solve(rec, priors, refine_principal_point=True)
 
-    assert result.n_blocks["intrinsics_prior"] == 5
-    assert result.residuals("intrinsics_prior").shape == (5, 1)
+    assert result.n_blocks["intrinsics_prior"] == 1
+    assert result.n_equations("intrinsics_prior") == 5
     labels = [row["parameter"] for row in intrinsics_prior_table(rec, priors)]
     assert labels == ["fx", "fy", "cx", "cy", "fx - fy"]
 
 
-@pytest.mark.skipif(
-    tuple(int(v) for v in pycolmap.__version__.split(".")[:2]) < (4, 3),
-    reason="variance_factor uses Camera.img_from_cam(points, check_cheirality), "
-    "which needs pycolmap >= 4.3",
-)
+def test_prior_block_equals_its_rows() -> None:
+    """The Gaussian over all parameters costs the same as the separate rows."""
+    rec = _block()
+    camera = next(iter(rec.cameras.values()))
+    priors = IntrinsicsPriors(
+        {camera.camera_id: np.array(camera.params) + [3.0, 0, 0, 0, 0, 0, 0, 0]},
+        sigmas={"cx": 2.0},
+        sigma_equal_focal_px=1e-3,
+    )
+    rows = _rows(
+        camera.camera_id, camera, priors, SolverOptions(refine_principal_point=True)
+    )
+    mean, covariance = _normal_prior(np.array(camera.params, dtype=float), rows)
+    rng = np.random.default_rng(0)
+    for step in rng.normal(0, [5, 5, 5, 5, 0.1, 0.1, 0.1, 0.1], (20, 8)):
+        x = np.array(camera.params) + step
+        x[1] = x[0] + 1e-3 * rng.normal()  # keep the tie within a few sigmas
+        cost = pyceres.factors.NormalPrior(mean, covariance)
+        residual = np.asarray(cost.evaluate(x)[0]).ravel()
+        exact = ((x[2] - 512.0) / 2.0) ** 2 + ((x[0] - x[1]) / 1e-3) ** 2
+        assert residual @ residual == pytest.approx(exact, rel=0.02, abs=1e-3)
+
+
+def test_priors_do_not_hang_a_multithreaded_solve() -> None:
+    """COLMAP goes parallel from 50,000 residuals; a Python cost then deadlocks."""
+    code = """
+import pycolmap
+from pycolmap_ba import IntrinsicsPriors, SolverOptions, run_bundle_adjustment
+rec = pycolmap.synthesize_dataset(pycolmap.SyntheticDatasetOptions(
+    num_rigs=1, num_cameras_per_rig=1, num_frames_per_rig=12, num_points3D=2500))
+name = next(iter(rec.cameras.values())).params_info.split(",")[0]
+priors = IntrinsicsPriors.from_reconstruction(rec, sigmas={name: 1.0})
+result = run_bundle_adjustment(
+    rec, solver=SolverOptions(), intrinsics=priors, verbose=False)
+assert result.summary.ceres_summary.num_residuals > 50_000
+"""
+    subprocess.run([sys.executable, "-c", code], timeout=60, check=True)
+
+
 def test_variance_factor_and_report_include_the_rows(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

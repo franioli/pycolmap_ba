@@ -8,12 +8,12 @@ Constraints - extra residual blocks on COLMAP's own Ceres problem:
 * `gcp`          - marker image observations and surveyed world coordinates
 * `camera_pose`  - GNSS / INS pose priors
 * `intrinsics`   - pseudo-observations on K (fx, fy, cx, cy, fx = fy) and distortion
-* `cloud`        - LiDAR / TLS reference-surface constraints on the tie points
+* `ref_cloud`    - LiDAR / TLS reference-surface constraints on the tie points
 
 Solving:
 
-* `bundle`       - assemble and solve **one** adjustment
-* `cloud_bundle` - alternate solving with reference-cloud re-correspondence
+* `bundle`       - assemble and solve, again while outliers or cloud matches change
+* `filtering`    - post-solve removal of unsupportable points
 * `resection`    - the pose of a single image from control points (scipy)
 
 `covariance` covers both ends of the weighting convention every constraint
@@ -21,17 +21,13 @@ above shares: `cov_in_tie_units`/`covs_in_tie_units` whiten a constraint going
 in, `variance_factor` and the `*_covariances` functions correctly scale what
 comes out (`pycolmap.BACovariance` posterior). It lives here too, rather than
 in `utils`, because every function in it takes or is a method of
-`BundleResult` - as tightly coupled to the solve as anything else on this
-list. `utils.prealign` (global ICP registration, to get the block in range
-first) and `utils.filtering` (post-solve removal of unsupportable points)
-still live in `utils`, since neither touches a Ceres problem or a
-`BundleResult`. Not re-exported here: import them from `utils` directly.
+`BundleResult`. Registration onto a reference cloud (`utils.prealign`) is a layer on
+top, since it needs open3d.
 """
 
 from .bundle import (
     BundleResult,
     SolverOptions,
-    _solve_to_convergence,
     build_config,
     run_bundle_adjustment,
 )
@@ -47,6 +43,11 @@ from .covariance import (
     point_covariances,
     std_norm,
     variance_factor,
+)
+from .filtering import (
+    FilterOptions,
+    filter_points_by_covariance,
+    filter_reconstruction,
 )
 from .gcp import MarkerConstraints, add_marker_constraints
 from .intrinsics import (
@@ -64,18 +65,14 @@ from .ref_cloud import (
     add_reference_cloud_constraints,
     datum_information,
 )
-from .ref_cloud_iter_bundle import (
-    CloudAlignmentError,
-    run_cloud_constrained_bundle_adjustment,
-)
 from .resection import ResectionResult, space_resection
 
 __all__ = [
     "BundleResult",
     "CameraPoseConstraints",
-    "CloudAlignmentError",
     "CorrespondenceStats",
     "DatumInformation",
+    "FilterOptions",
     "IntrinsicsPriors",
     "MarkerConstraints",
     "ReferenceCloud",
@@ -95,13 +92,13 @@ __all__ = [
     "covs_in_tie_units",
     "datum_information",
     "estimate_covariance",
+    "filter_points_by_covariance",
+    "filter_reconstruction",
     "intrinsics_covariances",
     "intrinsics_prior_table",
     "marker_covariances",
     "point_covariances",
     "run_bundle_adjustment",
-    "run_cloud_constrained_bundle_adjustment",
-    "_solve_to_convergence",
     "space_resection",
     "std_norm",
     "variance_factor",

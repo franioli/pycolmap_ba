@@ -3,7 +3,7 @@
 A LiDAR / TLS survey that is already referenced and scaled is a strong datum:
 every triangulated tie point should lie on the surface it samples. This module
 turns that statement into residual blocks on COLMAP's own Ceres problem, exactly
-like `constraints.py` does for markers and pose priors.
+like `gcp` and `camera_pose` do for markers and pose priors.
 
 It anchors the block in two ways at once:
 
@@ -44,8 +44,8 @@ reintroduces the tangential pull this design exists to remove.
 One formula then covers every surface type: a plane gets `sigma_min` along its
 normal and `sigma_slack` in both tangential directions (point-to-plane, genuinely
 free to slide); a breakline is stiff in two directions and free along the line;
-an isotropic blob (vegetation, noise) goes fully slack and contributes nothing,
-and is better removed with the `max_roughness` gate anyway.
+an isotropic blob (vegetation, noise) has no surface, but still gets a stiff
+direction, softened only by its own thickness: remove it with `max_roughness`.
 
 Point-to-plane alternative
 --------------------------
@@ -62,8 +62,8 @@ residual stays in C++; the tangential leak is `(sigma_min / sigma_slack)^2`.
 
 Because a planar patch is soft tangentially, the correspondence only has to find
 the right *surface patch*, not the right *point* - which is why correspondences
-can be refreshed rarely (see `bundle.run_cloud_constrained_bundle_adjustment`)
-instead of every iteration.
+can be refreshed between solves (the loop of `bundle.run_bundle_adjustment`)
+instead of at every solver iteration.
 
 Note what this means for the datum: the horizontal datum does **not** come from
 corners, it comes from surfaces whose normals are not vertical - facades, sloped
@@ -76,13 +76,14 @@ so it *is* that residual, in C++. Never write this as a Python cost function:
 one holds the GIL and serialises Ceres's multithreaded pass over the tie points
 (`docs/guide/implementation_notes.md`: measured 5 s -> 30 min).
 
-Weighting follows the module convention of `constraints.py`: COLMAP adds its
+Weighting follows the convention of `gcp`: COLMAP adds its
 tie-point residuals unweighted, so every sigma here is divided by
 `tie_points_sigma_px` to keep one consistent whitened system.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -90,6 +91,7 @@ import numpy as np
 import pyceres
 import pycolmap
 
+from .common import cauchy_loss
 from .covariance import covs_in_tie_units
 
 __all__ = [
@@ -188,26 +190,29 @@ class ReferenceCloud:
         """
         return np.sqrt(self.eigenvalues[:, 0])
 
-    def sigmas(self, residual: ReferenceResidual = "gicp") -> np.ndarray:
-        """`(N, 3)` per-axis sigmas of the constraint, metres, ascending order.
+    def sigmas(
+        self, residual: ReferenceResidual = "gicp", idx: np.ndarray | None = None
+    ) -> np.ndarray:
+        """`(M, 3)` per-axis sigmas of the constraint, metres, ascending order.
 
         GICP interpolates geometrically between the across-surface uncertainty
         `sigma_min = sqrt(sigma_ref^2 + lambda_1)` and `sigma_slack`, using
         `t_i = sqrt((lambda_i - lambda_1) / (lambda_3 - lambda_1))` as the blend.
         See the module docstring for why the eigenvalues are not used as
         variances directly. Point-to-plane is `(sigma_min, sigma_slack,
-        sigma_slack)` for every patch.
+        sigma_slack)` for every patch. `idx` selects patches, None takes all.
         """
-        lam = np.maximum(self.eigenvalues, 0.0)
+        lam = self.eigenvalues if idx is None else self.eigenvalues[idx]
+        lam = np.maximum(lam, 0.0)
         smallest = lam[:, 0:1]
         spread = lam[:, 2:3] - smallest
         sigma_min = np.sqrt(self.sigma_ref**2 + smallest)
         if residual == "point_to_plane":
-            slack = np.full((len(self), 2), self.sigma_slack)
+            slack = np.full((len(lam), 2), self.sigma_slack)
             return np.hstack([np.minimum(sigma_min, self.sigma_slack), slack])
-        # A patch with no spread is directionless - a blob or a duplicate point.
-        # Going fully slack makes it contribute nothing, which is the safe
-        # reading of "this neighbourhood tells us nothing about the surface".
+        # A patch with no spread at all is directionless: duplicate points. Going
+        # fully slack makes it contribute nothing, the safe reading of "this
+        # neighbourhood tells us nothing about the surface".
         directionless = spread <= np.finfo(float).tiny
         safe = np.where(directionless, 1.0, spread)
         blend = np.where(directionless, 1.0, (lam - smallest) / safe)
@@ -227,9 +232,8 @@ class ReferenceCloud:
         Returns:
             `(M, 3, 3)` symmetric positive-definite covariances, metres squared.
         """
-        sel = slice(None) if idx is None else idx
-        vec = self.eigenvectors[sel]
-        var = self.sigmas(residual)[sel] ** 2
+        vec = self.eigenvectors if idx is None else self.eigenvectors[idx]
+        var = self.sigmas(residual, idx) ** 2
         return (vec * var[:, None, :]) @ np.swapaxes(vec, -1, -2)
 
     @classmethod
@@ -402,9 +406,12 @@ class ReferenceCloudConstraints:
     onto the reference cloud is worse than no constraint at all.
 
     Attributes:
-        max_dist: Reject a correspondence farther than this, metres. Set it from
-            the expected initial misalignment, not from the final accuracy: too
-            tight in the first outer pass and the block can never pull itself in.
+        max_dist: Reject a correspondence farther than this, metres. One value, or
+            one per pass, coarse to fine; the last is held for any further pass.
+            Set the first from the expected initial misalignment, not from the
+            final accuracy: too tight and the block can never pull itself in. Then
+            tighten, so the late passes are not dragged by the wrong-surface
+            matches a wide gate lets in.
         min_track_length: Skip points seen by fewer images. Short tracks are
             poorly triangulated and would import their own error into the datum.
         min_neighbors: Skip reference patches supported by fewer neighbours
@@ -425,18 +432,27 @@ class ReferenceCloudConstraints:
         residual: `"gicp"` (default) constrains each direction by the patch's
             eigenvalue structure; `"point_to_plane"` constrains only the
             distance along the patch normal. See the module docstring.
+        min_changed_fraction: The passes stop once fewer than this fraction of
+            the correspondences changed target, at the last `max_dist`, since the
+            previous pass or the one before it.
     """
 
-    max_dist: float = 0.5
+    max_dist: float | Sequence[float] = 0.5
     min_track_length: int = 2
     min_neighbors: int = 6
     max_roughness: float | None = None
     robust_loss_scale: float | None = 2.0
     residual: ReferenceResidual = "gicp"
+    min_changed_fraction: float = 0.01
+
+    @property
+    def gates(self) -> tuple[float, ...]:
+        """`max_dist` per pass, one value or more."""
+        return tuple(float(d) for d in np.atleast_1d(self.max_dist))
 
     def __post_init__(self) -> None:
-        if self.max_dist <= 0:
-            raise ValueError("max_dist must be positive")
+        if not self.gates or min(self.gates) <= 0:
+            raise ValueError("max_dist must be positive, one value or one per pass")
         if self.residual not in get_args(ReferenceResidual):
             raise ValueError(
                 f"residual must be one of {get_args(ReferenceResidual)}, "
@@ -639,13 +655,14 @@ def add_reference_cloud_constraints(
     Correspondences are resolved once, here. They are *not* refreshed inside the
     solve: Ceres's trust region assumes a fixed cost function, so changing them
     between evaluations makes step quality meaningless. Refresh happens in the
-    outer loop instead (`core.run_cloud_constrained_bundle_adjustment`).
+    outer loop instead (`bundle.run_bundle_adjustment`).
 
     Args:
         problem: The Ceres problem from the *single* bundle adjuster.
         reconstruction: Source of the tie points; not modified.
         cloud: The precomputed reference cloud.
-        options: Gates and robustification.
+        options: Gates and robustification. Of several `max_dist`, the first is
+            used: the outer loop passes one at a time.
         tie_points_sigma_px: Reference sigma for the weighting (see module doc).
         retained: Keep-alive list for the cost functions - pyceres does not take
             ownership, and a collected cost function leaves Ceres reading freed
@@ -686,8 +703,8 @@ def add_reference_cloud_constraints(
     if not ids:
         return [], stats
 
-    xyz = np.array([b for b in blocks], dtype=np.float64)
-    ref_idx, dist = cloud.query(xyz, options.max_dist)
+    xyz = np.array(blocks, dtype=np.float64)
+    ref_idx, dist = cloud.query(xyz, options.gates[0])
 
     keep = ref_idx >= 0
     rejected["no_match"] = int((~keep).sum())
@@ -714,11 +731,7 @@ def add_reference_cloud_constraints(
         cloud.covariances(matched, options.residual), tie_points_sigma_px
     )
     means = cloud.mu[matched]
-    robust = (
-        pyceres.CauchyLoss(options.robust_loss_scale)
-        if options.robust_loss_scale is not None
-        else None
-    )
+    robust = cauchy_loss(options.robust_loss_scale)
 
     residual_blocks = []
     for row, mean, cov in zip(rows, means, covs, strict=True):

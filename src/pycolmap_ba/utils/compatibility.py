@@ -153,14 +153,9 @@ def sparse_xyz(
     reconstruction: pycolmap.Reconstruction, min_track_length: int = 3
 ) -> np.ndarray:
     """Well-determined tie points as an `(N, 3)` array."""
-    return np.array(
-        [
-            p.xyz
-            for p in reconstruction.points3D.values()
-            if p.track.length() >= min_track_length
-        ],
-        dtype=np.float64,
-    )
+    points = reconstruction.points3D.values()
+    xyz = [p.xyz for p in points if p.track.length() >= min_track_length]
+    return np.array(xyz, dtype=np.float64).reshape(-1, 3)
 
 
 def surface_separation(
@@ -226,11 +221,9 @@ def _footprint_overlap(
 ) -> np.ndarray:
     """Per-block-point mask of the footprint intersection.
 
-    Occupancy grids of both clouds on a shared XY lattice, then the block is
-    dilated by one cell and the reference eroded by one: generous about where
-    the block reaches, conservative about where the survey genuinely supports
-    it, so a point one cell inside the reference's ragged edge is not claimed as
-    supported.
+    An XY occupancy grid of the reference, eroded by one cell: conservative about
+    where the survey supports the block, so a point one cell inside its ragged edge
+    is not claimed as supported.
 
     Args:
         block_xy: `(N, 2)` tie-point coordinates.
@@ -240,31 +233,23 @@ def _footprint_overlap(
     Returns:
         `(N,)` boolean, True where that tie point falls in the intersection.
     """
-    lo = np.minimum(block_xy.min(axis=0), reference_xy.min(axis=0)) - cell_m
-    hi = np.maximum(block_xy.max(axis=0), reference_xy.max(axis=0)) + cell_m
-    shape = tuple(np.ceil((hi - lo) / cell_m).astype(int) + 2)
+    # Sized on the reference alone: stray tie points far away must not blow it up.
+    # The empty margin keeps np.roll's wraparound harmless.
+    lo = reference_xy.min(axis=0) - cell_m
+    shape = np.floor((reference_xy.max(axis=0) - lo) / cell_m).astype(int) + 2
+    grid = np.zeros(shape, dtype=bool)
+    grid[tuple(np.floor((reference_xy - lo) / cell_m).astype(np.int64).T)] = True
 
-    def occupancy(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        ij = np.floor((xy - lo) / cell_m).astype(np.int64)
-        grid = np.zeros(shape, dtype=bool)
-        grid[ij[:, 0], ij[:, 1]] = True
-        return grid, ij
-
-    block, block_ij = occupancy(block_xy)
-    reference, _ = occupancy(reference_xy)
-
-    # 4-neighbour structuring element. The one-cell margin added to `lo`/`hi`
-    # keeps the border false, so np.roll's wraparound can only ever remove
-    # cells - which is the safe direction for both operations.
-    dilated = block.copy()
-    eroded = reference.copy()
+    # 4-neighbour structuring element.
+    eroded = grid.copy()
     for axis in (0, 1):
         for shift in (1, -1):
-            dilated |= np.roll(block, shift, axis=axis)
-            eroded &= np.roll(reference, shift, axis=axis)
+            eroded &= np.roll(grid, shift, axis=axis)
 
-    overlap = dilated & eroded
-    return overlap[block_ij[:, 0], block_ij[:, 1]]
+    cells = np.floor((block_xy - lo) / cell_m)
+    inside = ((cells >= 0) & (cells < shape)).all(axis=1)
+    inside[inside] = eroded[tuple(cells[inside].astype(np.int64).T)]
+    return inside
 
 
 def check_cloud_compatibility(

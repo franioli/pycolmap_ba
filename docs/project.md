@@ -115,7 +115,7 @@ project.add_markers_from_csv("marker_xyz.csv", "marker_uv.csv")
 | File | Layout |
 |---|---|
 | `image_xyz.csv` | First column = image name; `x, y, z`. Optional: `sigma_x, sigma_y, sigma_z` or `sigma` (metres), `sensor` (camera name) |
-| `marker_xyz.csv` | First column = marker name; `x, y, z`. Optional: `check` (true for a check point), `sigma_x, sigma_y, sigma_z` or `sigma` (metres), `sigma_uv` (pixels) |
+| `marker_xyz.csv` | First column = marker name; `x, y, z`. Optional: `check` (true / yes / 1 for a check point, blank for control), `sigma_x, sigma_y, sigma_z` or `sigma` (metres), `sigma_uv` (pixels) |
 | `marker_uv.csv` | One row per mark: `image_name, marker_name, u, v` |
 
 The first two are the layout `export` writes, so a result can be fed back in. A

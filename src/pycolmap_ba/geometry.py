@@ -170,7 +170,8 @@ def triangulate_points(
         observations: Columns `image_name`, `marker_name`, `u`, `v` (pixels,
             COLMAP convention), as in `MarkerConstraints.observations`;
             `marker_name` is the name of the point, whatever it represents.
-        min_views: Points seen in fewer registered images are skipped.
+        min_views: Points seen in fewer registered images are skipped, and so are
+            points that end up behind a camera (a blunder in a mark).
 
     Returns:
         DataFrame indexed by point name with columns `X`, `Y`, `Z` (in the
@@ -196,10 +197,13 @@ def triangulate_points(
         if xyz is None:
             continue
         xyz = np.asarray(xyz).ravel()
-        errors = [
-            np.linalg.norm(cam.img_from_cam(im.cam_from_world() * xyz) - p)
-            for im, cam, p in zip(images, cameras, uv, strict=True)
+        projected = [
+            cam.img_from_cam(im.cam_from_world() * xyz)
+            for im, cam in zip(images, cameras, strict=True)
         ]
+        if any(p is None for p in projected):
+            continue  # behind a camera: the marks contradict each other
+        errors = np.linalg.norm(np.array(projected) - uv, axis=1)
         directions = np.array([xyz - im.projection_center() for im in images])
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         cos = np.clip(directions @ directions.T, -1.0, 1.0)
@@ -252,4 +256,8 @@ def rotation_error_deg(estimated: np.ndarray, reference: np.ndarray) -> float:
         The angle in degrees, in [0, 180].
     """
     delta = np.asarray(estimated, float) @ np.asarray(reference, float).T
-    return float(np.degrees(np.arccos(np.clip((np.trace(delta) - 1) / 2, -1, 1))))
+    # atan2(sin, cos) and not arccos of the trace: that one is flat at zero, so a
+    # matrix rounded to 1e-6 already hides angles of a tenth of a degree.
+    skew = delta - delta.T
+    sine = np.linalg.norm([skew[2, 1], skew[0, 2], skew[1, 0]]) / 2
+    return float(np.degrees(np.arctan2(sine, (np.trace(delta) - 1) / 2)))

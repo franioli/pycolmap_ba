@@ -77,7 +77,7 @@ def test_rotation_priors_fix_a_two_camera_datum(
     )
 
     # One 6-vector per prior: rotation (3) and position (3).
-    assert result.residuals("camera_pose").shape == (2, 6)
+    assert result.residuals("camera_pose_6dof").shape == (2, 6)
     assert camera_center_rmse(block, camera_centres(truth)) < TOLERANCE
     for image in block.images.values():
         reference = images[image.name].cam_from_world().rotation.matrix()
@@ -140,5 +140,6 @@ def test_mixed_position_and_rotation_priors(
     )
 
     assert result.converged
-    assert result.n_blocks["camera_pose"] == truth.num_images()
+    assert result.n_blocks["camera_pose"] == truth.num_images() - 2
+    assert result.n_blocks["camera_pose_6dof"] == 2
     assert camera_center_rmse(block, camera_centres(truth)) < TOLERANCE

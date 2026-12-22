@@ -13,7 +13,9 @@ the bundle. The stages mirror what one does by hand in CloudCompare:
 1. **Coarse** - put the two clouds on top of each other by centroid, the
    robust cousin of CloudCompare's bounding-box matching (a sparse SfM cloud
    always has stray points far outside the block, which move a bounding box a
-   long way but barely touch a centroid). Scale starts at 1 here - if the
+   long way but barely touch a centroid). The centroids only match if the two
+   clouds cover the same ground, so the current position is tried as a start
+   too, and the better result kept. Scale starts at 1 here - if the
    block's scale is genuinely unknown, take it from camera priors
    (`utils.align_to_positions`) before calling this, not from cloud extents:
    the reference survey rarely covers exactly the same ground as the block,
@@ -27,20 +29,41 @@ The result is a `Sim3d` applied to the reconstruction, after which the bundle
 takes over. Prealignment moves points *and* cameras rigidly, so it changes no
 reprojection residual and costs the block nothing - it only chooses which datum
 the bundle starts from.
+
+`run_cloud_constrained_bundle_adjustment` puts the pieces together: check, align if
+needed, then the bundle.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
 import numpy as np
 import pycolmap
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from ..core.ref_cloud import ReferenceCloud
+from ..core.bundle import BundleResult, run_bundle_adjustment
+from ..core.ref_cloud import ReferenceCloud, ReferenceCloudConstraints
+from .compatibility import (
+    CompatibilityOptions,
+    CompatibilityReport,
+    check_cloud_compatibility,
+    sparse_xyz,
+)
 
-__all__ = ["PrealignResult", "prealign_to_reference", "residual_rms"]
+__all__ = [
+    "CloudAlignmentError",
+    "PrealignResult",
+    "prealign_to_reference",
+    "residual_rms",
+    "run_cloud_constrained_bundle_adjustment",
+]
+
+# How much more of the block the centroid start must match, as a fraction, to be
+# preferred: on a flat scene every start matches, and the current one is safer.
+_FITNESS_MARGIN = 0.05
 
 
 @dataclass
@@ -58,8 +81,9 @@ class PrealignResult:
         fitness: Fraction of sparse points with a correspondence at the final
             ICP threshold. Below ~0.3 the result is not trustworthy.
         inlier_rmse: RMS over those correspondences, metres.
-        stages: One record per stage - `name`, `voxel`, `fitness`,
-            `inlier_rmse`, `scale`.
+        start: The start that was kept, `current` or `centroid`.
+        stages: One record per ICP stage of that start - `name`, `voxel`,
+            `fitness`, `inlier_rmse`, `scale`.
     """
 
     sim3d: pycolmap.Sim3d | None = None
@@ -67,6 +91,7 @@ class PrealignResult:
     rms_after: float = 0.0
     fitness: float = 0.0
     inlier_rmse: float = 0.0
+    start: str = "current"
     stages: list[dict[str, Any]] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -77,8 +102,8 @@ class PrealignResult:
             )
         lines = [
             f"prealign: RMS to reference {self.rms_before:.3f} -> "
-            f"{self.rms_after:.3f} m | fitness {self.fitness:.2f}, "
-            f"inlier RMSE {self.inlier_rmse:.3f} m"
+            f"{self.rms_after:.3f} m, from the {self.start} position | "
+            f"fitness {self.fitness:.2f}, inlier RMSE {self.inlier_rmse:.3f} m"
         ]
         for stage in self.stages:
             lines.append(
@@ -87,20 +112,6 @@ class PrealignResult:
                 f"scale {stage['scale']:.6f}"
             )
         return "\n".join(lines)
-
-
-def _sparse_xyz(
-    reconstruction: pycolmap.Reconstruction, min_track_length: int
-) -> np.ndarray:
-    """Well-determined tie points as an `(N, 3)` array."""
-    return np.array(
-        [
-            p.xyz
-            for p in reconstruction.points3D.values()
-            if p.track.length() >= min_track_length
-        ],
-        dtype=np.float64,
-    )
 
 
 def _to_sim3d(matrix: np.ndarray) -> pycolmap.Sim3d:
@@ -146,15 +157,10 @@ def residual_rms(
     Returns:
         The trimmed RMS, or `inf` if there are no points to measure.
     """
-    import open3d as o3d
-
-    xyz = _sparse_xyz(reconstruction, min_track_length)
+    xyz = sparse_xyz(reconstruction, min_track_length)
     if len(xyz) == 0:
         return float("inf")
-    index = o3d.core.nns.NearestNeighborSearch(o3d.core.Tensor(cloud.points))
-    index.knn_index()
-    _, squared = index.knn_search(o3d.core.Tensor(np.ascontiguousarray(xyz)), 1)
-    distances = np.sqrt(np.abs(squared.numpy().reshape(-1)))
+    _, distances = cloud.nearest(xyz)
     kept = distances[distances <= np.percentile(distances, percentile)]
     return float(np.sqrt(np.mean(kept**2)))
 
@@ -213,36 +219,58 @@ def prealign_to_reference(
             print(result.summary())
         return result
 
-    xyz = _sparse_xyz(reconstruction, min_track_length)
+    xyz = sparse_xyz(reconstruction, min_track_length)
     if len(xyz) == 0:
         raise ValueError("no tie points with the requested track length")
 
     source = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(xyz))
     target = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(cloud.points))
-    # The reference normals are already computed - reuse them rather than paying
-    # for a second neighbourhood pass, and keep point-to-plane consistent with
-    # the normals the constraint itself uses.
-    target.normals = o3d.utility.Vector3dVector(cloud.normals)
+    centroid = np.eye(4)
+    centroid[:3, 3] = cloud.points.mean(axis=0) - xyz.mean(axis=0)
+    threshold = 2.0 * voxel_sizes[-1]
+    fits = {}
+    for start, initial in (("current", np.eye(4)), ("centroid", centroid)):
+        transform, stages = _coarse_to_fine(
+            source, target, initial, voxel_sizes, with_scale
+        )
+        fits[start] = (
+            o3d.pipelines.registration.evaluate_registration(
+                source, target, threshold, transform
+            ),
+            stages,
+        )
+    if fits["centroid"][0].fitness > fits["current"][0].fitness + _FITNESS_MARGIN:
+        result.start = "centroid"
+    best, result.stages = fits[result.start]
+    result.fitness, result.inlier_rmse = best.fitness, best.inlier_rmse
 
-    # Stage 1: centroid. Coarse enough to make the ICP basin reachable without
-    # pretending to more accuracy than it has - see the module docstring for
-    # why this does not also try to match cloud extent.
-    source_centre, target_centre = xyz.mean(axis=0), cloud.points.mean(axis=0)
-    current = np.eye(4)
-    current[:3, 3] = target_centre - source_centre
-    result.stages.append({
-        "name": "centroid",
-        "voxel": float("nan"),
-        "fitness": float("nan"),
-        "inlier_rmse": float("nan"),
-        "scale": 1.0,
-    })
+    result.sim3d = _to_sim3d(best.transformation)
+    reconstruction.transform(result.sim3d)
+    result.rms_after = residual_rms(
+        reconstruction, cloud, min_track_length=min_track_length
+    )
+    if verbose:
+        print(result.summary())
+    return result
+
+
+def _coarse_to_fine(
+    source: Any,
+    target: Any,
+    initial: np.ndarray,
+    voxel_sizes: tuple[float, ...],
+    with_scale: bool,
+) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """ICP over decreasing voxel sizes, from one starting transformation.
+
+    Point-to-point recovers scale, point-to-plane then polishes - it cannot change
+    scale, but by that point scale is right and its normal-direction objective
+    converges much closer on planar scenes.
+    """
+    import open3d as o3d
 
     registration = o3d.pipelines.registration
-
-    # Stage 2: ICP, coarse to fine. Point-to-point recovers scale, point-to-plane
-    # then polishes - it cannot change scale, but by that point scale is right
-    # and its normal-direction objective converges much closer on planar scenes.
+    current, stages = initial, []
     for voxel in voxel_sizes:
         source_down = source.voxel_down_sample(voxel)
         target_down = target.voxel_down_sample(voxel)
@@ -267,21 +295,141 @@ def prealign_to_reference(
             # A stage that found almost nothing is noise; keep the old estimate.
             if icp.fitness > 0.0:
                 current = icp.transformation
-            result.stages.append({
-                "name": name,
-                "voxel": voxel,
-                "fitness": icp.fitness,
-                "inlier_rmse": icp.inlier_rmse,
-                "scale": float(np.cbrt(np.linalg.det(current[:3, :3]))),
-            })
-            result.fitness, result.inlier_rmse = icp.fitness, icp.inlier_rmse
+            stages.append(
+                {
+                    "name": name,
+                    "voxel": voxel,
+                    "fitness": icp.fitness,
+                    "inlier_rmse": icp.inlier_rmse,
+                    "scale": float(np.cbrt(np.linalg.det(current[:3, :3]))),
+                }
+            )
+    return current, stages
 
-    transform = _to_sim3d(current)
-    reconstruction.transform(transform)
-    result.sim3d = transform
-    result.rms_after = residual_rms(
-        reconstruction, cloud, min_track_length=min_track_length
+
+class CloudAlignmentError(RuntimeError):
+    """The block cannot be constrained to the reference cloud where it sits.
+
+    Raised before anything is solved, and after any pre-alignment has been
+    rolled back, so the reconstruction is back where it was (to round-off).
+
+    Attributes:
+        check_before: The compatibility check that failed.
+        prealign: What pre-alignment was attempted, None if it was not tried.
+        check_after: The check that still failed afterwards.
+    """
+
+    def __init__(
+        self,
+        check_before: CompatibilityReport,
+        prealign: PrealignResult | None = None,
+        check_after: CompatibilityReport | None = None,
+    ) -> None:
+        self.check_before = check_before
+        self.prealign = prealign
+        self.check_after = check_after
+        parts = [
+            "block cannot be constrained to the reference cloud",
+            check_before.summary(),
+        ]
+        if prealign is not None:
+            parts.append(prealign.summary())
+        if check_after is not None:
+            parts.append(check_after.summary())
+        parts.append(
+            "ICP could not recover it, so this is a global registration problem, "
+            "not an alignment one: try feature-based global registration "
+            "(open3d FPFH features + RANSAC) to find a coarse pose first, then "
+            "constrain."
+        )
+        super().__init__("\n".join(parts))
+
+
+def run_cloud_constrained_bundle_adjustment(
+    reconstruction: pycolmap.Reconstruction,
+    reference_cloud: ReferenceCloud,
+    *,
+    reference_options: ReferenceCloudConstraints | None = None,
+    max_dist_schedule: Sequence[float] | None = None,
+    on_mismatch: Literal["prealign", "raise", "warn", "ignore"] = "prealign",
+    compatibility: CompatibilityOptions | None = None,
+    prealign_options: dict[str, Any] | None = None,
+    verbose: bool = True,
+    **kwargs: Any,
+) -> BundleResult:
+    """Check that the block is within reach of the cloud, align it if not, then adjust.
+
+    The bundle itself is `run_bundle_adjustment(reference_cloud=...)`, which
+    iterates correspondences and solves. It is a local refiner, so it needs the
+    block to start near the right surface: that is what this function makes sure of.
+
+    Args:
+        reconstruction: Adjusted in place.
+        reference_cloud: The precomputed reference cloud.
+        reference_options: Gates for the correspondence search. None uses the
+            defaults.
+        max_dist_schedule: One gate per pass, metres, coarse to fine: overrides
+            `reference_options.max_dist`.
+        on_mismatch: What to do when the compatibility check fails. `"prealign"`
+            (default) runs global ICP registration and re-checks; `"raise"` fails
+            immediately; `"warn"` only warns; `"ignore"` skips the check.
+        compatibility: Thresholds for the check. None takes the first gate as
+            `max_dist`: the final, tightest one would fail every legitimate
+            coarse-to-fine run.
+        prealign_options: Extra keyword arguments for `prealign_to_reference`.
+        verbose: Print progress.
+        **kwargs: Forwarded to `run_bundle_adjustment` (`solver`, `markers`,
+            `camera_poses`, `filters`, `max_passes`, `covariance`, ...).
+
+    Returns:
+        The `BundleResult`, with `compatibility` and `prealign` filled in.
+
+    Raises:
+        CloudAlignmentError: The block is out of reach, and stayed so after any
+            pre-alignment, which is then rolled back.
+        ValueError: `max_dist_schedule` is empty or not positive.
+    """
+    options = reference_options or ReferenceCloudConstraints()
+    if max_dist_schedule is not None:
+        options = replace(options, max_dist=tuple(max_dist_schedule))
+    check: CompatibilityReport | None = None
+    prealign: PrealignResult | None = None
+
+    if on_mismatch != "ignore":
+        thresholds = compatibility or CompatibilityOptions(max_dist=options.gates[0])
+        check = check_cloud_compatibility(reconstruction, reference_cloud, thresholds)
+        if not check.passed:
+            warnings.warn(
+                f"block incompatible with reference cloud: {check.summary()}",
+                stacklevel=2,
+            )
+            if on_mismatch == "raise":
+                raise CloudAlignmentError(check)
+            if on_mismatch == "prealign":
+                before = check
+                # trigger_rms=0: the check already failed, so the internal
+                # skip-if-already-close logic must not veto this call.
+                prealign = prealign_to_reference(
+                    reconstruction,
+                    reference_cloud,
+                    **{"trigger_rms": 0.0, "verbose": verbose}
+                    | (prealign_options or {}),
+                )
+                check = check_cloud_compatibility(
+                    reconstruction, reference_cloud, thresholds
+                )
+                if not check.passed:
+                    if prealign.sim3d is not None:
+                        reconstruction.transform(prealign.sim3d.inverse())
+                    raise CloudAlignmentError(before, prealign, check)
+
+    result = run_bundle_adjustment(
+        reconstruction,
+        reference_cloud=reference_cloud,
+        reference_options=options,
+        verbose=verbose,
+        **kwargs,
     )
-    if verbose:
-        print(result.summary())
+    result.compatibility = check
+    result.prealign = prealign
     return result

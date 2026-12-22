@@ -64,10 +64,8 @@ __all__ = [
     "build_intrinsics_priors",
     "build_marker_constraints",
     "export",
-    "marker_uv_to_table",
 ]
 
-_IMAGE_COORD_COLUMNS = MARK_COLUMNS
 _XYZ = ["x", "y", "z"]
 _SIGMA_XYZ = ["sigma_x", "sigma_y", "sigma_z"]
 
@@ -370,7 +368,7 @@ class Project:
         `export` writes as `image_xyz.csv`.
         Attitude priors are not read from tables: build `Image`s and `add_images`.
         """
-        table = _read(table, index_col=0)
+        table = _read_named(table)
         xyz = _columns(table, _XYZ, "image table")
         sigma = _sigma_column(table)
         sensor = table["sensor"] if "sensor" in table else None
@@ -392,28 +390,28 @@ class Project:
         """Add the markers of two csv files (or DataFrames).
 
         - `xyz`: the first column is the marker name; `x, y, z` hold the surveyed
-          coordinates. Optional: `check` (true for a check point), `sigma_x,
-          sigma_y, sigma_z` or `sigma` (metres), `sigma_uv` (pixels). The layout
-          `export` writes as `marker_xyz.csv`.
+          coordinates. Optional: `check` (true / yes / 1 for a check point, blank
+          for control), `sigma_x, sigma_y, sigma_z` or `sigma` (metres), `sigma_uv`
+          (pixels). The layout `export` writes as `marker_xyz.csv`.
         - `uv`: one row per mark, columns `image_name, marker_name, u, v`.
 
         A check point needs marks in two images, a control point in one.
         """
-        table = _read(xyz, index_col=0)
+        table = _read_named(xyz)
         coordinates = _columns(table, _XYZ, "marker table")
-        marks = _table_to_uv(_read(uv))
+        marks = _table_to_uv(_read_marks(uv))
         unknown = sorted(set(marks) - {str(n) for n in table.index})
         if unknown:
             raise ValueError(f"uv table names markers without coordinates: {unknown}")
         sigma = _sigma_column(table)
-        check = table["check"].astype(bool) if "check" in table else None
+        check = table["check"] if "check" in table else None
         sigma_uv = table["sigma_uv"] if "sigma_uv" in table else None
         self.add_markers(
             Marker(
                 str(n),
                 tuple(coordinates[i]),
                 marks.get(str(n), {}),
-                check=False if check is None else bool(check.iloc[i]),
+                check=False if check is None else _flag(check.iloc[i], f"marker {n!r}"),
                 sigma_xyz=sigma.get(n),
                 sigma_uv=None
                 if sigma_uv is None or pd.isna(sigma_uv.iloc[i])
@@ -600,15 +598,6 @@ class Project:
         return cls.from_json(json.loads(Path(path).read_text()))
 
 
-def marker_uv_to_table(markers: Sequence[Marker]) -> pd.DataFrame:
-    """Long table `image_name, marker_name, u, v`, a row per mark, as the core takes.
-
-    The reports and plots (`block_report`, `plot_markers`) also take the markers
-    directly.
-    """
-    return marks_table(markers)
-
-
 def _listed(value: Any) -> Any:
     """Tuples as lists for JSON; scalars and None unchanged."""
     return list(value) if isinstance(value, tuple) else value
@@ -620,9 +609,34 @@ def _check_unique(names: list[str], label: str) -> None:
         raise ValueError(f"duplicate names in {label}: {duplicates}")
 
 
-def _read(table: pd.DataFrame | Path | str, **kwargs: Any) -> pd.DataFrame:
-    """A DataFrame as is, a csv path read."""
-    return table if isinstance(table, pd.DataFrame) else pd.read_csv(table, **kwargs)
+def _read_named(table: pd.DataFrame | Path | str) -> pd.DataFrame:
+    """A table with the names of its first column as text index.
+
+    Names are read as text, so `01` does not become `1`.
+    """
+    if not isinstance(table, pd.DataFrame):
+        table = pd.read_csv(table, dtype={0: str})
+        table = table.set_index(table.columns[0])
+    return table.set_axis(table.index.map(str))
+
+
+def _read_marks(table: pd.DataFrame | Path | str) -> pd.DataFrame:
+    """The marks table as is, or read from csv with the names as text."""
+    if isinstance(table, pd.DataFrame):
+        return table
+    return pd.read_csv(table, dtype={"image_name": str, "marker_name": str})
+
+
+def _flag(value: Any, label: str) -> bool:
+    """A yes/no cell of a table: true/false, yes/no or 1/0; blank is false."""
+    if pd.isna(value):
+        return False
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "1", "1.0"):
+        return True
+    if text in ("false", "no", "0", "0.0", ""):
+        return False
+    raise ValueError(f"{label}: check must be true/false, yes/no or 1/0, got {value!r}")
 
 
 def _columns(table: pd.DataFrame, columns: list[str], label: str) -> np.ndarray:
@@ -636,14 +650,27 @@ def _columns(table: pd.DataFrame, columns: list[str], label: str) -> np.ndarray:
 def _sigma_column(table: pd.DataFrame) -> dict[Any, Sigma]:
     """Optional `sigma_x, sigma_y, sigma_z` or `sigma` columns, by row name.
 
-    Rows with a missing value are left out (their sigma stays at the default).
+    Rows without any value are left out (their sigma stays at the default).
+
+    Raises:
+        ValueError: Some of the three columns, or some values of a row, are missing.
     """
-    if all(c in table for c in _SIGMA_XYZ):
-        values = table[_SIGMA_XYZ].to_numpy(float)
+    present = [c for c in _SIGMA_XYZ if c in table]
+    if present:
+        if len(present) < 3:
+            missing = [c for c in _SIGMA_XYZ if c not in table]
+            raise ValueError(f"the table has {present} but lacks {missing}")
+        values = table[_SIGMA_XYZ].astype(float)
+        given = values.notna()
+        partial = values.index[given.any(axis=1) & ~given.all(axis=1)]
+        if len(partial):
+            raise ValueError(
+                f"sigma_x, sigma_y, sigma_z incomplete for {list(partial)}"
+            )
         return {
             n: tuple(float(v) for v in row)
-            for n, row in zip(table.index, values, strict=True)
-            if np.isfinite(row).all()
+            for n, row in zip(values.index, values.to_numpy(), strict=True)
+            if not np.isnan(row).any()
         }
     if "sigma" in table:
         return {n: float(v) for n, v in table["sigma"].items() if pd.notna(v)}
@@ -652,8 +679,7 @@ def _sigma_column(table: pd.DataFrame) -> dict[Any, Sigma]:
 
 def _table_to_uv(table: pd.DataFrame) -> dict[str, dict[str, tuple[float, float]]]:
     """Group a long `uv` table by marker."""
-    _columns(table, ["u", "v"], "uv table")
-    missing = [c for c in _IMAGE_COORD_COLUMNS if c not in table]
+    missing = [c for c in MARK_COLUMNS if c not in table]
     if missing:
         raise ValueError(f"uv table lacks the columns {missing}")
     uv: dict[str, dict[str, tuple[float, float]]] = {}
@@ -698,7 +724,7 @@ def build_marker_constraints(
     sigma_m = {m.name: m.sigma_xyz for m in project.markers if m.sigma_xyz is not None}
     sigma_px = {m.name: m.sigma_uv for m in project.markers if m.sigma_uv is not None}
     markers = MarkerConstraints(
-        observations=marker_uv_to_table(project.markers),
+        observations=marks_table(project.markers),
         xyz=project.marker_xyz_internal(),
         control_names=project.control_names,
         marker_sigma_m=sigma_m or None,
@@ -892,9 +918,9 @@ def align_free_network(
     """
     image_xyz = project.image_xyz_internal()
     marker_xyz = project.marker_xyz_internal()
-    by_name = {im.name: im for im in reconstruction.images.values()}
+    by_name = {im.name: im for im in reconstruction.images.values() if im.has_pose}
     names = [n for n in image_xyz if n in by_name]
-    local = triangulate_points(reconstruction, marker_uv_to_table(project.markers))
+    local = triangulate_points(reconstruction, marks_table(project.markers))
     control = [m for m in project.control_names if m in local.index]
 
     source = np.vstack(
@@ -918,7 +944,7 @@ def align_free_network(
     return assess_alignment(
         reconstruction,
         camera_xyz={n: image_xyz[n] for n in names},
-        observations=marker_uv_to_table(project.markers),
+        observations=marks_table(project.markers),
         marker_xyz=marker_xyz,
         control=control,
     )
@@ -964,18 +990,20 @@ def export(
     save_point_cloud_as_ply(
         reconstruction,
         out / f"{out.name}_world.ply",
-        point_covariances=None if result is None else result.point_covariances(),
+        point_covariances=(result.point_covariances() or None) if result else None,
         positions=rs.from_internal(points),
     )
 
     positions = {
-        im.name: im.projection_center() for im in reconstruction.images.values()
+        im.name: im.projection_center()
+        for im in reconstruction.images.values()
+        if im.has_pose
     }
     _write_table(rs, positions, "image_name", out / "image_xyz.csv")
     if result is not None and result.marker_xyz:
         table = _write_table(rs, result.marker_xyz, "marker_name", None)
         table["check"] = table.index.isin(project.check_names)
-        table.to_csv(out / "marker_xyz.csv", float_format="%.4f")
+        table.to_csv(out / "marker_xyz.csv")
 
     if ecef:
         copy = pycolmap.Reconstruction(reconstruction)
@@ -992,8 +1020,12 @@ def _write_table(
 ) -> pd.DataFrame:
     """Points of the bundle frame as an x, y, z table in the project CRS."""
     world = rs.from_internal(np.array(list(internal.values()), float).reshape(-1, 3))
+    # 0.1 mm: 9 decimals of a degree, 4 of a metre.
+    in_degrees = rs.crs is not None and rs.crs.is_geographic
+    xy = world[:, :2].round(9 if in_degrees else 4)
+    world = np.column_stack([xy, world[:, 2].round(4)])
     table = pd.DataFrame(world, index=list(internal), columns=["x", "y", "z"])
     table.index.name = index
     if path is not None:
-        table.to_csv(path, float_format="%.4f")
+        table.to_csv(path)
     return table

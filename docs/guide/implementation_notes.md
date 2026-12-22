@@ -26,25 +26,39 @@ How the theory maps onto COLMAP, pyceres and this package. The theory is in
   second one over the same config orphans the added blocks, and the solve silently
   runs on tie points alone. An assertion on the residual-block count guards it.
 
+## Versions
+
+COLMAP 4.2 with pyceres 2.6 is supported; `pyproject.toml` pins both. COLMAP 4.3 is not
+released yet: [upgrade plan](../../plans/colmap_4_3_upgrade.md).
+
+## Redundancy
+
+`variance_factor` counts what Ceres solved: the adjusted images only, the rows of each
+constraint group, and no unknown for the points COLMAP holds constant because an image
+outside `image_ids` also sees them. `BundleResult.n_datum` is what the gauge fixes (7, or
+9 with `THREE_POINTS`), or 7 for a free network without a gauge. The tests compare the
+count with Ceres's own.
+
 ## Pitfalls
 
 | Pitfall | Detail |
 |---|---|
 | pyceres does not own cost functions | keep every cost object in a list (`retained`), or the solver reads freed memory |
-| Python cost functions hold the GIL | they serialise Ceres's threads: a 5 s solve became a 30 min timeout. Use C++ factors (`pyceres.factors.NormalPrior`) |
+| Python cost functions deadlock | `solve()` holds the GIL while Ceres's threads wait for it. COLMAP uses threads from 50,000 residuals, so small tests pass and real blocks hang. Use C++ factors (`pyceres.factors.NormalPrior`) |
 | spurious `NO_CONVERGENCE` | COLMAP sets `function_tolerance` and `parameter_tolerance` to 0, leaving only `gradient_tolerance`; every solve hits the iteration cap. Set `function_tolerance=1e-8` (measured: 4.8 s `NO_CONVERGENCE` → 0.4 s `CONVERGENCE`) |
 | axis conventions | Blender cameras look down −Z with +Y up, COLMAP down +Z with +Y down: $R_{cw}=\operatorname{diag}(1,-1,-1)R_{wc}^\top$ |
 | keypoint frame | COLMAP stores keypoints at full resolution after downsampling, so full-resolution marks are compatible |
 
 ## Intrinsics priors ([`core/intrinsics.py`](../../src/pycolmap_ba/core/intrinsics.py))
 
-- One linear `pyceres.CostFunction` per row. `NormalPrior` needs a whole parameter
-  block with an invertible covariance; filler rows next to the tiny `fx - fy` sigma
-  would make it ill-conditioned. Python, but a handful of rows per camera.
+- One C++ `NormalPrior` per camera, over its whole parameter vector: its information
+  matrix sums the rows. Directions no row observes get a filler sigma of 1e4, not
+  counted in the redundancy (`BundleResult.n_equations`). With the 1e-3 px `fx - fy`
+  tie the block costs the same as the exact rows to better than 2 %.
 - The block is `camera.params`, so COLMAP's manifold that freezes non-refined
   parameters applies. Cameras without a block in the problem get no rows.
 
-## Reference cloud ([`core/ref_cloud.py`](../../src/pycolmap_ba/core/ref_cloud.py), [`core/ref_cloud_iter_bundle.py`](../../src/pycolmap_ba/core/ref_cloud_iter_bundle.py))
+## Reference cloud ([`core/ref_cloud.py`](../../src/pycolmap_ba/core/ref_cloud.py))
 
 - The GICP residual is `pyceres.factors.NormalPrior(mean, cov)`, in C++: it evaluates
   $\operatorname{chol}(\Sigma^{-1})^\top(x-\mu)$. Check: a point 0.10 m off a plane
@@ -58,8 +72,10 @@ How the theory maps onto COLMAP, pyceres and this package. The theory is in
   tangentially. `ReferenceCloud.covariances(idx, residual)` gives the matching
   covariances for `datum_information`.
 - The blocks are bound to `Point3D.xyz`; nothing is added to the reconstruction.
-- `run_cloud_constrained_bundle_adjustment` is the outer loop, with a fresh adjuster
-  per pass. `CorrespondenceStats` carries both distances; `summary()` leads with the
+- `run_bundle_adjustment(reference_cloud=...)` always iterates, with a fresh adjuster
+  per pass; the same loop repeats the filters. `run_cloud_constrained_bundle_adjustment`
+  ([`utils/prealign.py`](../../src/pycolmap_ba/utils/prealign.py)) first checks that the
+  block is within reach, and pre-aligns it if not. `CorrespondenceStats` carries both distances; `summary()` leads with the
   plane distance. `datum_information` measures the datum observability.
 - Gates: `ReferenceCloudConstraints` (`max_dist`, `max_roughness`, `min_track_length`,
   `min_neighbors`, `robust_loss_scale`, `residual`). `ReferenceCloud.planarity()` is for
@@ -90,7 +106,7 @@ How the theory maps onto COLMAP, pyceres and this package. The theory is in
 |---|---|
 | raw `BACovariance` read as metres | always scale by $\hat\sigma_0^2$ (the default) |
 | `get_other_params_cov` is a pointer lookup | pass the live float64 C-contiguous block (`result.marker_xyz[name]`); a copy returns `None`. `marker_covariances` checks this |
-| deleting points after the estimate | blocks that referenced them point to freed memory; filtering prunes through `utils.filtering.surviving_blocks` |
+| deleting points after the estimate | blocks that referenced them point to freed memory; filtering prunes through `core.filtering.drop_deleted_points` |
 | `SolverOptions.min_track_length` | excluded points keep their coordinates and get `None` covariance, treated as kept |
 
 Validation: the derivations were checked with a script no longer in the repository

@@ -19,7 +19,8 @@ never do that arithmetic themselves. See `docs/gcp_bundle_adjustment.md` §4.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import warnings
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,7 @@ import pyceres
 import pycolmap
 from pycolmap import cost_functions
 
+from .common import cauchy_loss, check_sigma, pose_block
 from .covariance import cov_in_tie_units
 from .formatting import fmt_sigma, overrides
 
@@ -56,7 +58,8 @@ class MarkerConstraints:
         xyz: Surveyed / initial world coordinates per marker name, metres. Used
             to initialise every marker and to constrain the control ones.
         control_names: Markers to constrain with their world coordinate. None
-            means *all* markers are control (no check points).
+            means *all* markers are control (no check points). A name that is not
+            in `xyz` raises.
         sigma_px: 1-sigma accuracy of the image measurements, pixels. Marking a
             target by hand is typically far less precise than an automatic tie
             point, so this is usually larger than `tie_points_sigma_px`.
@@ -128,33 +131,32 @@ class MarkerConstraints:
 
     def world_sigma(self, name: str) -> np.ndarray:
         """The (x, y, z) 1-sigma of a marker's world prior, metres."""
-        overrides = self.marker_sigma_m or {}
-        sigma = overrides.get(name, self.sigma_m)
+        sigma = (self.marker_sigma_m or {}).get(name, self.sigma_m)
         return np.broadcast_to(np.asarray(sigma, dtype=float), (3,)).copy()
 
+    def marks_per_marker(self, image_names: Collection[str]) -> dict[str, int]:
+        """In how many of the given images each marker of `xyz` is marked."""
+        marks = self.observations
+        marks = marks[marks.image_name.isin(list(image_names))]
+        counts = marks.groupby("marker_name").image_name.nunique()
+        return {name: int(counts.get(name, 0)) for name in self.xyz}
+
     def __post_init__(self) -> None:
+        unknown = sorted(set(self.control_names or ()) - set(self.xyz))
+        if unknown:
+            raise ValueError(f"control_names names markers not in xyz: {unknown}")
         unknown = sorted(set(self.marker_sigma_m or {}) - set(self.xyz))
         if unknown:
             raise ValueError(f"marker_sigma_m names markers not in xyz: {unknown}")
         unknown = sorted(set(self.marker_sigma_px or {}) - set(self.xyz))
         if unknown:
             raise ValueError(f"marker_sigma_px names markers not in xyz: {unknown}")
-        for sigma in [self.sigma_px, *(self.marker_sigma_px or {}).values()]:
-            if not (np.isfinite(sigma) and sigma > 0):
-                raise ValueError(f"image sigma must be positive, got {sigma!r}")
-        for name in [None, *(self.marker_sigma_m or {})]:
-            sigma = self.sigma_m if name is None else self.marker_sigma_m[name]
-            try:
-                values = np.broadcast_to(np.asarray(sigma, dtype=float), (3,))
-            except ValueError:
-                raise ValueError(
-                    f"sigma of {name or 'sigma_m'!r} must be a scalar or (x, y, z), "
-                    f"got {sigma!r}"
-                ) from None
-            if not np.all(np.isfinite(values) & (values > 0)):
-                raise ValueError(
-                    f"sigma of {name or 'sigma_m'!r} must be positive, got {sigma!r}"
-                )
+        check_sigma(self.sigma_px, "sigma_px")
+        for name, sigma in (self.marker_sigma_px or {}).items():
+            check_sigma(sigma, f"image sigma of marker {name!r}")
+        check_sigma(self.sigma_m, "sigma_m", 3)
+        for name, sigma in (self.marker_sigma_m or {}).items():
+            check_sigma(sigma, f"world sigma of marker {name!r}", 3)
 
 
 def add_marker_constraints(
@@ -169,7 +171,10 @@ def add_marker_constraints(
     Each marker becomes a 3-vector parameter block owned by this module, so the
     reconstruction's Point3D / Track structures are never touched. Image
     residuals tie that block to the poses and intrinsics; world priors tie it to
-    the surveyed coordinate.
+    the surveyed coordinate. Marks in images that are not being adjusted are
+    ignored, and so are check points left with fewer than two marks: nothing would
+    determine them, and they would come back with their survey coordinate, which
+    reads as a perfect result. A warning names them.
 
     Args:
         problem: The Ceres problem from the *single* bundle adjuster.
@@ -182,26 +187,44 @@ def add_marker_constraints(
 
     Returns:
         `(marker_xyz, image_blocks, world_blocks)` where `marker_xyz` maps
-        marker name to the parameter block the solver will optimise, and the
+        marker name to the parameter block the solver will optimise (without the
+        check points left out), and the
         two lists are the residual-block ids added, kept so the residuals of
         each group can be evaluated after the solve.
     """
     image_covs: dict[str, np.ndarray] = {}
+    adjusted = {
+        image.name: (image, pose)
+        for image in reconstruction.images.values()
+        if (pose := pose_block(problem, reconstruction, image)) is not None
+    }
+    # Only control markers get a world constraint; the rest stay free and act as
+    # check points.
+    control = set(
+        markers.xyz if markers.control_names is None else markers.control_names
+    )
+    marks = markers.marks_per_marker(adjusted)
+    undetermined = [n for n in markers.xyz if n not in control and marks[n] < 2]
+    if undetermined:
+        warnings.warn(
+            f"check points with fewer than 2 marks in the adjusted images are left "
+            f"out: {undetermined}",
+            stacklevel=2,
+        )
 
     # Own, mutable copies: these are the parameter blocks Ceres writes into.
-    marker_xyz = {name: np.array(xyz, dtype=float) for name, xyz in markers.xyz.items()}
-    by_name = {im.name: im for im in reconstruction.images.values()}
-    robust = (
-        pyceres.CauchyLoss(markers.robust_loss_scale)
-        if markers.robust_loss_scale is not None
-        else None
-    )
+    marker_xyz = {
+        name: np.array(xyz, dtype=float)
+        for name, xyz in markers.xyz.items()
+        if name not in undetermined
+    }
+    robust = cauchy_loss(markers.robust_loss_scale)
 
     image_blocks: list[Any] = []
     for obs in markers.observations.itertuples():
-        image = by_name.get(obs.image_name)
-        if image is None or obs.marker_name not in marker_xyz:
-            continue  # marker not visible in this reconstruction
+        if obs.image_name not in adjusted or obs.marker_name not in marker_xyz:
+            continue
+        image, pose = adjusted[obs.image_name]
         if not image.is_ref_in_frame():
             raise NotImplementedError(
                 "marker image residuals assume one camera per frame; image "
@@ -224,24 +247,13 @@ def add_marker_constraints(
             problem.add_residual_block(
                 cost,
                 robust,
-                [
-                    marker_xyz[obs.marker_name],
-                    reconstruction.frames[image.frame_id].rig_from_world.params,
-                    camera.params,
-                ],
+                [marker_xyz[obs.marker_name], pose, camera.params],
             )
         )
 
-    # Only control markers get a world constraint; the rest stay free and act as
-    # check points.
-    control = (
-        list(markers.control_names)
-        if markers.control_names is not None
-        else list(marker_xyz)
-    )
     world_blocks: list[Any] = []
-    for name in control:
-        if name not in marker_xyz:
+    for name in marker_xyz:
+        if name not in control:
             continue
         # NormalPrior(mean, covariance) whitens internally: the residual is
         # chol(cov^-1)^T (x - mean), i.e. the Mahalanobis distance. Use the C++

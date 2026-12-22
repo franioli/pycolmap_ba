@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import ast
+from pathlib import Path
 
-# Anything beyond pycolmap and the plain-data stack belongs to a layer.
-FORBIDDEN = ["pyproj", "open3d", "pycolmap_ba.crs", "pycolmap_ba.project"]
+import pycolmap_ba
+
+PACKAGE = Path(pycolmap_ba.__file__).parent
+LAYERS = {"collimation", "crs", "georef", "plotting", "project", "utils"}
 
 
-def test_core_imports_no_optional_layer() -> None:
-    """Importing the core pulls in neither pyproj, open3d, `crs` nor `project`."""
-    code = (
-        "import sys, pycolmap_ba.core, pycolmap_ba.geometry;"
-        f"bad = [m for m in {FORBIDDEN} if m in sys.modules];"
-        "print(','.join(bad))"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert out.stdout.strip() == "", f"core imported: {out.stdout.strip()}"
+def test_core_imports_no_layer() -> None:
+    """No core module imports a layer or pyproj; open3d only when a cloud is used."""
+    bad = []
+    for path in [*(PACKAGE / "core").glob("*.py"), PACKAGE / "geometry.py"]:
+        tree = ast.parse(path.read_text())
+        top_level = set(tree.body)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                # `from ..utils import x`, `from .. import utils`
+                modules = (node.module or "").split(".") + [a.name for a in node.names]
+                if node.level == 0:
+                    modules = modules[:1]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name.split(".")[0] for alias in node.names]
+            else:
+                continue
+            forbidden = {"pyproj"} | ({"open3d"} if node in top_level else set())
+            if isinstance(node, ast.ImportFrom) and node.level == 2:
+                forbidden |= LAYERS
+            bad += [f"{path.name}:{node.lineno} {m}" for m in forbidden & set(modules)]
+    assert not bad

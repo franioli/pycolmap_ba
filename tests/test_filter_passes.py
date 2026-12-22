@@ -50,14 +50,14 @@ def test_passes_repeat_until_nothing_is_removed() -> None:
     assert again.n_filtered == 0
 
 
-def test_one_pass_leaves_points_the_filter_would_still_remove() -> None:
-    """A single solve + filter (the default) is the legacy behaviour, not converged."""
-    single = _with_outliers()
-    one = _solve(single, max_passes=1)
-    assert one.filter_passes == []  # the legacy behaviour: a single solve + filter
+def test_one_pass_estimates_with_the_removed_outliers() -> None:
+    """A single solve + filter (the default) keeps the outliers' effect on the poses."""
+    one = _solve(_with_outliers(), max_passes=1)
+    assert one.filter_passes == []
+    assert one.n_filtered > 0
 
-    # Its filter removed points after the solve, so a new solve finds more to remove.
-    assert _solve(single, max_passes=1).n_filtered > 0
+    repeated = _solve(_with_outliers(), max_passes=10)
+    assert repeated.variance_factor().sigma0 < one.variance_factor().sigma0
 
 
 def test_max_passes_caps_the_number_of_solves() -> None:

@@ -1,10 +1,9 @@
 # Reference-cloud workflow: pre-alignment, compatibility checks, and reporting
 
 Design plan for two related changes to the reference-cloud-constrained bundle
-adjustment workflow. Status: **implementation in progress** (isolated
-worktree, not yet merged). This document fixes the design so the diff can be
-reviewed against it; line numbers below are as of the pre-implementation
-state and will drift once the change lands.
+adjustment workflow. Status: **implemented**. File names and line numbers are as of
+the pre-implementation state; the cloud loop has since moved into
+`run_bundle_adjustment`, and its guard into `utils/prealign.py`.
 
 ## 1. Problem statement
 

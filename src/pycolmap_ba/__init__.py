@@ -14,11 +14,12 @@ Layers, kept apart on purpose:
 * `pycolmap_ba.project` - `Project`, the data of one survey epoch, and one plain
   function per processing step (constraints, alignment, export) that converts
   between the project CRS and the bundle frame. `pycolmap_ba.collimation` reads
-  markers from a gcp-collimator project. `crs`, `project` and `collimation` need
-  the `geo` extra and are not imported here.
+  markers from a gcp-collimator project. Not imported here, to keep the import
+  light.
 * `pycolmap_ba.plotting` - keypoints, matches, tie points and markers on the
-  images; needs the `plot` extra and is not imported here.
-* `pycolmap_ba.utils` - perturbation, printed reports, export.
+  images. Not imported here either.
+* `pycolmap_ba.utils` - perturbation, printed reports, export, registration onto a
+  reference cloud.
 
 Dependencies point one way: `core` (with `geometry`) is built on pycolmap and works
 on plain data - dicts, arrays, DataFrames - and imports none of the layers above.
@@ -35,7 +36,6 @@ from . import core, geometry, georef, utils
 from .core import (
     BundleResult,
     CameraPoseConstraints,
-    CloudAlignmentError,
     IntrinsicsPriors,
     MarkerConstraints,
     ReferenceCloud,
@@ -43,16 +43,17 @@ from .core import (
     ResectionResult,
     SolverOptions,
     run_bundle_adjustment,
-    run_cloud_constrained_bundle_adjustment,
     space_resection,
 )
 from .utils import (
+    CloudAlignmentError,
     FilterOptions,
     GroundTruth,
     accuracy_report,
     banner,
     block_report,
     check_cloud_compatibility,
+    run_cloud_constrained_bundle_adjustment,
 )
 
 __all__ = [

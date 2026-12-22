@@ -1,14 +1,17 @@
-"""Helpers: perturbation, printed reports and export.
+"""Helpers: perturbation, printed reports, export and cloud registration.
 
-Also home to the steps around a bundle adjustment that are not part of
-assembling and solving one - `prealign` (global ICP registration, to get the
-block in range first) and `filtering` (post-solve removal of unsupportable
-points, including `filter_points_by_covariance`). They live here rather than
-in `core` because neither touches a Ceres problem; `core.__init__` re-exports
-them for convenience since they are still conceptually part of the
-bundle-adjustment workflow. Posterior covariances (`core.covariance`) live in
-`core` instead - see that module's docstring.
+The steps around a bundle adjustment that need more than pycolmap or are not
+estimation: `prealign` (the guarded cloud bundle and its ICP registration) and
+`compatibility` (is the block within reach of the cloud) among them. Filtering is
+part of `core`; its names are re-exported here.
 """
+
+from ..core.filtering import (
+    FilterOptions,
+    filter_points_by_covariance,
+    filter_reconstruction,
+    surviving_blocks,
+)
 
 # Geometry and georeferencing live in `pycolmap_ba.geometry` / `.georef`; these
 # names are re-exported only so existing `utils.<name>` code keeps working.
@@ -21,15 +24,15 @@ from .compatibility import (
     sparse_xyz,
     surface_separation,
 )
-from .filtering import (
-    FilterOptions,
-    filter_points_by_covariance,
-    filter_reconstruction,
-    surviving_blocks,
-)
 from .io import export_reconstruction, save_point_cloud_as_ply, save_points_as_ply
 from .perturb import Perturbation, PerturbationReport, perturb_reconstruction
-from .prealign import PrealignResult, prealign_to_reference, residual_rms
+from .prealign import (
+    CloudAlignmentError,
+    PrealignResult,
+    prealign_to_reference,
+    residual_rms,
+    run_cloud_constrained_bundle_adjustment,
+)
 from .report import (
     GroundTruth,
     accuracy_report,
@@ -41,6 +44,7 @@ from .report import (
 )
 
 __all__ = [
+    "CloudAlignmentError",
     "CompatibilityOptions",
     "CompatibilityReport",
     "FilterOptions",
@@ -63,6 +67,7 @@ __all__ = [
     "prealign_to_reference",
     "residual_rms",
     "rotation_error_deg",
+    "run_cloud_constrained_bundle_adjustment",
     "save_point_cloud_as_ply",
     "save_points_as_ply",
     "sparse_xyz",

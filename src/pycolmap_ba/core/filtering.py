@@ -1,4 +1,4 @@
-"""Helpers: post-solve removal of points the adjustment cannot support.
+"""Backend: post-solve removal of points the adjustment cannot support.
 
 Separate from `bundle` because this is cleanup, not estimation: it runs after a
 solve, changes no parameter, and is equally useful after a triangulation or an
@@ -16,13 +16,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycolmap
 
-from ..core.covariance import std_norm
+from .covariance import std_norm
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
-    from ..core.bundle import BundleResult
+    from .bundle import BundleResult
 
 __all__ = [
     "FilterOptions",
+    "drop_deleted_points",
     "filter_points_by_covariance",
     "filter_reconstruction",
     "surviving_blocks",
@@ -64,8 +65,8 @@ def filter_reconstruction(
 
     Args:
         observation_manager: If provided, used instead of creating a new one.
-        reconstruction: Modified in place. If not provided, uses the one from
-            `observation_manager`.
+        reconstruction: Modified in place. Only needed without an
+            `observation_manager`, or to print how many points remain.
         filters: Thresholds to apply. If not provided, uses the defaults in
             `FilterOptions`.
         verbose: Print how many observations were removed.
@@ -78,15 +79,12 @@ def filter_reconstruction(
             raise ValueError(
                 "Either `observation_manager` or `reconstruction` must be provided."
             )
-        elif reconstruction is not None:
-            observation_manager = pycolmap.ObservationManager(reconstruction)
-
-    if filters is None:
-        filters = FilterOptions()
+        observation_manager = pycolmap.ObservationManager(reconstruction)
+    filters = filters or FilterOptions()
 
     # Covers reprojection error, negative depth and triangulation angle.
     n_filtered = observation_manager.filter_all_points3D(
-        filters.max_reproj_error, filters.min_tri_angle_deg if filters else 1.5
+        filters.max_reproj_error, filters.min_tri_angle_deg
     )
     if filters.min_track_length > 0:
         n_filtered += observation_manager.filter_points3D_with_short_tracks(
@@ -94,10 +92,12 @@ def filter_reconstruction(
         )
 
     if verbose:
-        print(
-            f"  filtered {n_filtered} observations -> "
-            f"{reconstruction.num_points3D() if reconstruction else None:,}points remain"
+        left = (
+            f" -> {reconstruction.num_points3D():,} points remain"
+            if reconstruction is not None
+            else ""
         )
+        print(f"  filtered {n_filtered:,} observations{left}")
     return n_filtered
 
 
@@ -111,14 +111,13 @@ def surviving_blocks(
     Deleting a `Point3D` after a solve leaves any residual block that
     referenced it holding a pointer into freed memory - COLMAP owns that
     memory, and `Reconstruction`/`ObservationManager` deletion does not know
-    about blocks this package added on top. Call this right after any
-    point-deleting step on `BundleResult.residual_blocks["reference_cloud"]`
-    (or any other per-point group) to drop the ones that no longer apply.
+    about blocks this package added on top. `drop_deleted_points` applies this to
+    a `BundleResult`; call that after any point-deleting step of your own.
 
     Args:
         reconstruction: The block *after* deletion.
         point3D_ids: One id per entry of `blocks`, same order - e.g.
-            `BundleResult.correspondences.point3D_ids`.
+            `BundleResult.cloud_point_ids`.
         blocks: The residual-block ids to filter.
 
     Returns:
@@ -130,6 +129,16 @@ def surviving_blocks(
     ids = point3D_ids.tolist() if hasattr(point3D_ids, "tolist") else list(point3D_ids)
     present = reconstruction.points3D
     return [block for block, pid in zip(blocks, ids, strict=True) if pid in present]
+
+
+def drop_deleted_points(result: BundleResult) -> None:
+    """Forget the reference-cloud blocks of the points deleted since the solve."""
+    ids = result.cloud_point_ids
+    blocks = result.residual_blocks.get("reference_cloud", [])
+    result.residual_blocks["reference_cloud"] = surviving_blocks(
+        result.reconstruction, ids, blocks
+    )
+    result.cloud_point_ids = surviving_blocks(result.reconstruction, ids, ids)
 
 
 def filter_points_by_covariance(
@@ -187,12 +196,9 @@ def filter_points_by_covariance(
             manager.delete_point3D(point3D_id)
             n_deleted += 1
 
-    if n_deleted and result.correspondences is not None:
-        result.residual_blocks["reference_cloud"] = surviving_blocks(
-            result.reconstruction,
-            result.correspondences.point3D_ids,
-            result.residual_blocks["reference_cloud"],
-        )
+    if n_deleted:
+        drop_deleted_points(result)
+        result.reset_variance_factor()
 
     if verbose:
         print(

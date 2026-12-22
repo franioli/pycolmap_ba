@@ -27,8 +27,9 @@ running after it rather than during it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -157,65 +158,50 @@ def _skew(v: np.ndarray) -> np.ndarray:
 
 
 def _free_camera_param_count(
-    reconstruction: pycolmap.Reconstruction,
-    result: BundleResult | None,
-    solver: SolverOptions | None,
+    cameras: Iterable[pycolmap.Camera],
+    options: pycolmap.BundleAdjustmentOptions | None,
 ) -> int:
-    """Number of intrinsics parameters actually left free.
+    """Number of intrinsics parameters left free, over the given cameras.
 
-    Prefers `result.options` - the `pycolmap.BundleAdjustmentOptions` that was
-    actually solved with - over `solver`, since `SolverOptions.extra` can
-    override a refine_* flag after `solver` was built. Falling back to neither
-    (no result and no solver given) assumes "every parameter free", the same
-    assumption the old, buggy redundancy formula made unconditionally - kept
-    here only as the least-wrong default when the caller cannot say, and
-    flagged by `VarianceFactor.assumed_intrinsics_free`.
-
-    Args:
-        reconstruction: Source of the cameras.
-        result: The solved `BundleResult`, if available.
-        solver: The settings the bundle was run with, if `result` isn't.
-
-    Returns:
-        Total free intrinsics parameters, summed over all cameras.
+    Without options every parameter is assumed free, which
+    `VarianceFactor.assumed_intrinsics_free` flags.
     """
-    result_options = result.options if result is not None else None
-    source = result_options if result_options is not None else solver
-    if source is None:
-        return sum(len(camera.params) for camera in reconstruction.cameras.values())
-    if not (
-        source.refine_focal_length
-        or source.refine_principal_point
-        or source.refine_extra_params
-    ):
-        return 0
-    total = 0
-    for camera in reconstruction.cameras.values():
-        if source.refine_focal_length:
-            total += len(list(camera.focal_length_idxs()))
-        if source.refine_principal_point:
-            total += len(list(camera.principal_point_idxs()))
-        if source.refine_extra_params:
-            total += len(list(camera.extra_params_idxs()))
-    return total
+    if options is None:
+        return sum(len(camera.params) for camera in cameras)
+    return sum(
+        options.refine_focal_length * len(camera.focal_length_idxs())
+        + options.refine_principal_point * len(camera.principal_point_idxs())
+        + options.refine_extra_params * len(camera.extra_params_idxs())
+        for camera in cameras
+    )
 
 
-def _tie_point_residual_sum_sq(
-    reconstruction: pycolmap.Reconstruction, min_track_length: int = 0
-) -> tuple[float, int, int]:
+@dataclass
+class _TiePoints:
+    """The tie-point part of the adjustment, as `_tie_point_residuals` finds it."""
+
+    sum_sq: float = 0.0
+    n_observations: int = 0
+    n_behind: int = 0
+    image_ids: list[int] = field(default_factory=list)
+    rays: Counter[int] = field(default_factory=Counter)
+
+
+def _tie_point_residuals(
+    reconstruction: pycolmap.Reconstruction,
+    min_track_length: int = 0,
+    image_ids: Collection[int] | None = None,
+) -> _TiePoints:
     """Exact sum of squared tie-point image residuals, by direct reprojection.
 
     COLMAP never hands back the tie-point residual-block ids (they are added
     and owned entirely inside `create_default_ceres_bundle_adjuster`), so the
     only exact route to their residuals is reprojecting every observation by
-    hand. This replaces the previous `sum(track_length * Point3D.error^2)`
-    approximation, which is biased low: `Point3D.error` is COLMAP's **mean**
-    per-observation reprojection error, not the RMS, and for 2-D isotropic
-    Gaussian noise `|r|` is Rayleigh-distributed, so
-    `(E|r|)^2 / E|r|^2 = (pi/2) / 2 = pi/4 ~= 0.785` - i.e. the mean-based sum
-    understates the true sum of squares by exactly that Jensen-gap factor.
-    `sandbox/examples/check_covariance.py` checks the ratio against `4/pi`
-    directly on a synthetic block.
+    hand. `sum(track_length * Point3D.error^2)` is no substitute: `Point3D.error`
+    is COLMAP's **mean** per-observation reprojection error, not the RMS, and for
+    2-D isotropic Gaussian noise `|r|` is Rayleigh-distributed, so
+    `(E|r|)^2 / E|r|^2 = (pi/2) / 2 = pi/4 ~= 0.785` - the mean-based sum
+    understates the true sum of squares by that Jensen-gap factor.
 
     Args:
         reconstruction: The adjusted block.
@@ -223,45 +209,40 @@ def _tie_point_residual_sum_sq(
             matches `SolverOptions.min_track_length`, which excludes them from
             the Ceres problem entirely (tested on the *full* track length, so
             reproducible exactly from Python).
+        image_ids: The images that were adjusted. None means all.
 
     Returns:
-        `(sum_sq, n_observations, n_behind_camera)`, pixels^2. Points behind
-        the camera (`img_from_cam`'s cheirality check) are excluded from both
-        the sum and the count, as they are not in the solved problem either.
+        The sum in pixels^2, the counts, the images with an observation and the
+        observations per point. Points behind the camera are excluded from the sum
+        and the count, as they are not in the solved problem either.
     """
-    total_sq = 0.0
-    n_obs = 0
-    n_behind = 0
+    out = _TiePoints()
+    selected = None if image_ids is None else set(image_ids)
     points3D = reconstruction.points3D
-    for image in reconstruction.images.values():
-        if not image.has_pose:
+    for image_id, image in reconstruction.images.items():
+        if not image.has_pose or (selected is not None and image_id not in selected):
             continue
-        observations = image.get_observation_points2D()
-        if len(observations) == 0:
-            continue
-        ids = [p.point3D_id for p in observations]
-        keep = [
-            pid in points3D and points3D[pid].track.length() >= min_track_length
-            for pid in ids
+        observations = [
+            p
+            for p in image.get_observation_points2D()
+            if p.point3D_id in points3D
+            and points3D[p.point3D_id].track.length() >= min_track_length
         ]
-        if not any(keep):
+        if not observations:
             continue
-        xyz = np.array(
-            [points3D[pid].xyz for pid, k in zip(ids, keep, strict=True) if k],
-            dtype=float,
+        out.image_ids.append(image_id)
+        out.rays.update(p.point3D_id for p in observations)
+        xyz = np.array([points3D[p.point3D_id].xyz for p in observations], dtype=float)
+        xy = np.array([p.xy for p in observations], dtype=float)
+        # NaN for the points behind the camera.
+        uv = reconstruction.cameras[image.camera_id].img_from_cam(
+            image.cam_from_world() * xyz
         )
-        xy = np.array(
-            [p.xy for p, k in zip(observations, keep, strict=True) if k], dtype=float
-        )
-        camera = reconstruction.cameras[image.camera_id]
-        cam_pts = image.cam_from_world() * xyz
-        uv = camera.img_from_cam(cam_pts, True)
         behind = np.isnan(uv).any(axis=1)
-        n_behind += int(behind.sum())
-        residual = uv[~behind] - xy[~behind]
-        total_sq += float(np.sum(residual**2))
-        n_obs += int((~behind).sum())
-    return total_sq, n_obs, n_behind
+        out.sum_sq += float(np.sum((uv[~behind] - xy[~behind]) ** 2))
+        out.n_observations += int((~behind).sum())
+        out.n_behind += int(behind.sum())
+    return out
 
 
 @dataclass(frozen=True)
@@ -294,7 +275,9 @@ class VarianceFactor:
             constraint group).
         n_unknowns: Free parameters (poses, points, free intrinsics, marker
             coordinates).
-        n_datum: 7 if a gauge was fixed, else 0.
+        n_datum: Parameters fixed by the gauge, or the 7 datum degrees of freedom
+            of a free network; 0 if the constraints define the datum
+            (`BundleResult.n_datum`).
         residual_sum_sq: `sum(whitened residuals^2)` over every group, px^2
             (or the group's native squared units for the added constraints,
             already whitened into tie-point units per §1 above).
@@ -345,85 +328,75 @@ def variance_factor(
     result: BundleResult | None = None,
     *,
     solver: SolverOptions | None = None,
-    tie_points_sigma_px: float = 0.5,
+    tie_points_sigma_px: float | None = None,
 ) -> VarianceFactor:
     """Compute the a-posteriori variance factor sigma-hat-0 of a solved block.
 
+    The count mirrors COLMAP's problem: only the adjusted images take part, and a
+    point also seen by an image outside the adjustment is held constant, so it is
+    not an unknown.
+
     Args:
         reconstruction: The adjusted block.
-        result: The solved `BundleResult`, if available - supplies the added
-            constraint-equation counts, the marker unknowns, whether the gauge
-            was fixed, and (via `result.options`) which intrinsics were free.
+        result: The solved `BundleResult`, if available - supplies the residuals
+            of the added constraints, the marker unknowns, the datum, the adjusted
+            images and (via `result.options`) which intrinsics were free.
         solver: The solver settings used, if `result.options` isn't available -
             decides how many intrinsics parameters were actually free.
         tie_points_sigma_px: The sigma the bundle was assembled with (see §1
             above); every other constraint's residual is already whitened
-            into these units, so no further conversion is needed.
+            into these units, so no further conversion is needed. None takes the
+            one stored in `result`, or 0.5 without a result.
 
     Returns:
         The `VarianceFactor`.
     """
-    points = list(reconstruction.points3D.values())
-    min_track_length = 0
+    if tie_points_sigma_px is None:
+        tie_points_sigma_px = 0.5 if result is None else result.tie_points_sigma_px
     options = result.options if result is not None else None
-    source = options if options is not None else solver
-    if source is not None:
-        min_track_length = source.min_track_length
-
-    residual_sum_sq, n_obs, n_behind = _tie_point_residual_sum_sq(
-        reconstruction, min_track_length
+    if options is None:
+        options = solver
+    tie = _tie_point_residuals(
+        reconstruction,
+        0 if options is None else options.min_track_length,
+        None if result is None else result.image_ids,
     )
+
+    residual_sum_sq = tie.sum_sq
+    n_eq = 2 * tie.n_observations
     if result is not None:
-        for group in (
-            "marker_image",
-            "marker_world",
-            "camera_pose",
-            "intrinsics_prior",
-            "reference_cloud",
-        ):
+        for group in result.residual_blocks:
             r = result.residuals(group)
-            if r.size:
-                residual_sum_sq += float((r**2).sum())
+            residual_sum_sq += float((r**2).sum())
+            n_eq += result.n_equations(group)
 
-    n_points = sum(1 for p in points if p.track.length() >= min_track_length)
-    n_img = reconstruction.num_reg_images()
-    n_blocks = result.n_blocks if result is not None else {}
-    n_marker_xyz = len(result.marker_xyz) if result is not None else 0
-    n_eq = (
-        2 * n_obs
-        + 2 * n_blocks.get("marker_image", 0)
-        + n_blocks.get("intrinsics_prior", 0)  # one observation row per block
-        + 3
-        * (
-            n_blocks.get("marker_world", 0)
-            + n_blocks.get("camera_pose", 0)
-            + n_blocks.get("reference_cloud", 0)
-        )
+    points3D = reconstruction.points3D
+    n_points = sum(n == points3D[pid].track.length() for pid, n in tie.rays.items())
+    images = [reconstruction.images[i] for i in tie.image_ids]
+    cameras = [reconstruction.cameras[i] for i in {im.camera_id for im in images}]
+    n_unk = (
+        6 * len({im.frame_id for im in images})
+        + 3 * n_points
+        + _free_camera_param_count(cameras, options)
+        + 3 * (0 if result is None else len(result.marker_xyz))
     )
-    n_free_camera = _free_camera_param_count(reconstruction, result, solver)
-    n_unk = 6 * n_img + 3 * n_points + n_free_camera + 3 * n_marker_xyz
-    n_datum = 7 if (result is not None and result.gauge is not None) else 0
+    n_datum = 0 if result is None else result.n_datum
     redundancy = n_eq - n_unk + n_datum
-
-    sigma0 = (
-        float(np.sqrt(residual_sum_sq / redundancy)) if redundancy > 0 else float("nan")
-    )
-    ratio = sigma0 / tie_points_sigma_px if redundancy > 0 else float("nan")
-    assumed_intrinsics_free = source is None
+    sigma0 = float(np.sqrt(residual_sum_sq / redundancy)) if redundancy > 0 else np.nan
 
     return VarianceFactor(
         sigma0=sigma0,
-        ratio=ratio,
+        ratio=sigma0 / tie_points_sigma_px,
         redundancy=redundancy,
         n_equations=n_eq,
         n_unknowns=n_unk,
         n_datum=n_datum,
         residual_sum_sq=residual_sum_sq,
         tie_points_sigma_px=tie_points_sigma_px,
-        n_observations=n_obs,
+        n_observations=tie.n_observations,
         n_points=n_points,
-        n_behind=n_behind,
-        assumed_intrinsics_free=assumed_intrinsics_free,
+        n_behind=tie.n_behind,
+        assumed_intrinsics_free=options is None,
     )
 
 
@@ -448,7 +421,7 @@ def point_covariances(
     `marker_covariances`, which *is* marginal. This makes point sigmas
     systematically optimistic as a datum accuracy figure, but it is arguably
     the right quantity for a geometry-based filter (see
-    `utils.filtering.filter_points_by_covariance`): it measures how well the
+    `core.filtering.filter_points_by_covariance`): it measures how well the
     rays intersect, which is exactly what a weak-geometry filter wants.
 
     Args:
@@ -537,8 +510,7 @@ def _camera_center_cov_from_pose_cov(
                         + 2 Sigma_wt^T [t]_x^T + Sigma_tt ) R
 
     Verified by Monte Carlo against COLMAP's exact `Plus` (30k samples, ~1.5%
-    agreement - MC noise floor at that sample size) in
-    `sandbox/examples/check_covariance.py`. The naive `cov6[3:, 3:]` (kept only
+    agreement - MC noise floor at that sample size). The naive `cov6[3:, 3:]` (kept only
     the translation block) drops the cross term, which here is the same order
     of magnitude as the translation term itself and not conservatively signed
     either way - not a safe approximation.

@@ -154,7 +154,7 @@ def save_points_as_ply(
     """
     import open3d as o3d
 
-    xyz = np.asarray(points, dtype=np.float32)
+    xyz = np.asarray(points, dtype=np.float64)  # float32 is 0.5 m at a UTM northing
     if xyz.ndim != 2 or xyz.shape[1] != 3:
         raise ValueError(f"points must be (N, 3), got {xyz.shape}")
 

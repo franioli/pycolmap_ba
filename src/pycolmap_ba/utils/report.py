@@ -1,6 +1,6 @@
 """Helpers: printed quality, process and accuracy reports.
 
-Three distinct questions, deliberately kept apart:
+Two distinct questions, deliberately kept apart:
 
 * `block_report` - **internal** quality. The numbers available on a real
   project: they say whether the block is well conditioned and self-consistent,
@@ -26,7 +26,9 @@ import pandas as pd
 import pycolmap
 
 from ..core.covariance import std_norm, variance_factor
+from ..core.filtering import FilterOptions
 from ..core.intrinsics import intrinsics_prior_table
+from ..core.ref_cloud import datum_information
 from ..geometry import rotation_error_deg
 from .marks import marks_table
 
@@ -45,11 +47,8 @@ __all__ = [
     "stats",
 ]
 
-# Only used for the "% below gate" triangulation-angle statistic - matches
-# `FilterOptions.min_tri_angle_deg`'s default, kept in sync by eye since the
-# two live in different modules for good reason (this one never deletes
-# anything, it only reports).
-_MIN_TRI_ANGLE_DEG = 1.5
+# The gate of the "% below" triangulation-angle statistic.
+_MIN_TRI_ANGLE_DEG = FilterOptions().min_tri_angle_deg
 
 
 @dataclass
@@ -150,6 +149,7 @@ def _triangulation_angles_deg(reconstruction: pycolmap.Reconstruction) -> np.nda
     centers = {
         image_id: image.projection_center()
         for image_id, image in reconstruction.images.items()
+        if image.has_pose
     }
     angles: list[float] = []
     for point in reconstruction.points3D.values():
@@ -175,7 +175,6 @@ def _process_section(
     reconstruction: pycolmap.Reconstruction,
     result: BundleResult,
     n_obs: int,
-    n_points: int,
     vf: VarianceFactor,
 ) -> None:
     """Print solver outcome, block composition, robust-loss and per-pass data.
@@ -189,7 +188,6 @@ def _process_section(
         reconstruction: The adjusted block.
         result: The solved bundle.
         n_obs: Tie-point observations, already computed by the caller.
-        n_points: 3D points in the block, already computed by the caller.
         vf: The `VarianceFactor` `block_report` already computed - its
             redundancy is apportioned below by observation-equation count, and
             its sigma0 scales the posterior covariance summary.
@@ -210,22 +208,19 @@ def _process_section(
     # full redundancy-matrix diagonal, which is not computed here - printed
     # with that caveat, once.
     total_eq = 2 * n_obs
-    dims: dict[str, int] = {}
+    equations: dict[str, int] = {}
     for group, blocks in result.residual_blocks.items():
         if not blocks:
             continue
-        r = result.residuals(group)
-        dim = r.shape[1] if r.size else 0
-        dims[group] = dim
-        total_eq += dim * len(blocks)
+        equations[group] = result.n_equations(group)
+        total_eq += equations[group]
 
-    if dims:
+    if equations:
         print("  per-group residuals (apportioned redundancy, approximate)")
-        for group, dim in dims.items():
+        for group, eq_g in equations.items():
             blocks = result.residual_blocks[group]
             r = result.residuals(group)
-            msr = float((r**2).sum() / r.size) if r.size else float("nan")
-            eq_g = dim * len(blocks)
+            msr = float((r**2).sum() / eq_g) if eq_g else float("nan")
             r_g = eq_g / total_eq * vf.redundancy if total_eq else float("nan")
             line = (
                 f"    {group:<17}n={len(blocks):,}  mean sq whitened resid={msr:.3f}"
@@ -382,7 +377,7 @@ def block_report(
     marker_xyz: dict[str, np.ndarray] | None = None,
     cloud: ReferenceCloud | None = None,
     solver: SolverOptions | None = None,
-    tie_points_sigma_px: float = 0.5,
+    tie_points_sigma_px: float | None = None,
     triangulation_angles: bool = True,
     label: str = "",
 ) -> dict[str, float]:
@@ -404,11 +399,8 @@ def block_report(
             observability line.
         solver: The solver settings used, if available - lets the redundancy
             count only the intrinsics parameters that were actually free.
-        tie_points_sigma_px: The sigma the bundle was assembled with (see
-            `core.covariance.cov_in_tie_units`). Feeds `variance_factor`: every
-            added constraint's residual is already whitened into these units,
-            and `sigma0_ratio` in the return value is
-            `sigma0 / tie_points_sigma_px`.
+        tie_points_sigma_px: The sigma the bundle was assembled with, the reference
+            of `sigma0_ratio`. None takes it from `result`, or 0.5 without one.
         triangulation_angles: Print the triangulation-angle section. Default on
             - sub-second on this project's blocks.
         label: Suffix for the header, e.g. "after GCP bundle".
@@ -483,7 +475,7 @@ def block_report(
 
     n_constrained = 0
     if result is not None:
-        _process_section(reconstruction, result, n_obs, n_points, vf)
+        _process_section(reconstruction, result, n_obs, vf)
         if result.correspondences is not None:
             n_constrained = result.correspondences.n_used
             if cloud is not None and n_constrained:
@@ -530,11 +522,6 @@ def _datum_section(
         result: The solved bundle - supplies which points were used and their
             matched reference patches.
     """
-    # Local import: avoids a circular import at module load time (`core.bundle`
-    # imports `utils.covariance`/`utils.filtering`, which triggers this
-    # package's `__init__.py`, before `core.ref_cloud` finishes importing).
-    from ..core.ref_cloud import datum_information
-
     stats_c = result.correspondences
     # .tolist(): pycolmap's points3D map's `__contains__` requires a plain
     # Python int - a bare numpy.int64 (what point3D_ids holds) silently
@@ -544,7 +531,9 @@ def _datum_section(
     if len(ids) != stats_c.n_used:
         return  # some constrained points were filtered away since; skip, don't mislead
     xyz = np.array([reconstruction.points3D[pid].xyz for pid in ids])
-    covs = cloud.covariances(stats_c.reference_ids)
+    options = result.reference_options
+    residual = "gicp" if options is None else options.residual
+    covs = cloud.covariances(stats_c.reference_ids, residual)
     info = datum_information(xyz, covs)
     print(f"\n  {info.summary()}")
 
