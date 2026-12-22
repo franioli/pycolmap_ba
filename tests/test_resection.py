@@ -74,6 +74,20 @@ def test_covariance_matches_the_scatter() -> None:
     assert np.all((ratio > 0.8) & (ratio < 1.25))
 
 
+def test_survey_errors_are_in_the_covariance() -> None:
+    """Coordinates wrong by their sigma scatter the pose as predicted."""
+    exact = _markers(8, sigma_px=1e-2, sigma_m=5e-3, robust_loss_scale=None)
+    rng = np.random.default_rng(2)
+    centres = []
+    for _ in range(150):
+        noisy = _markers(8, sigma_px=1e-2, sigma_m=5e-3, robust_loss_scale=None)
+        noisy.xyz = {k: x + rng.normal(0, 5e-3, 3) for k, x in exact.xyz.items()}
+        result = space_resection("a", CAMERA, noisy, start=IMAGE.cam_from_world())
+        centres.append(result.center)
+    ratio = np.std(centres, axis=0) / result.sigma_center_m
+    assert np.all((ratio > 0.8) & (ratio < 1.25))
+
+
 def test_blunder_and_check_point() -> None:
     """A wrong mark is outvoted; a check point is reported but not used."""
     markers = _markers(8, control_names=[f"G{i}" for i in range(7)])

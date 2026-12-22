@@ -1,7 +1,8 @@
 """Space resection: the pose of one image from its control points.
 
-Same inputs, weights and camera models as the bundle, but a small dense problem
-solved with scipy: COLMAP's adjuster only sets up images that have tie points.
+Same inputs and camera models as the bundle, but only the six pose unknowns, solved
+with scipy: COLMAP's adjuster only sets up images that have tie points. The survey
+accuracy of the points goes into the weight of their marks.
 
     pose = space_resection("a.jpg", camera, markers, camera_poses)
     pose.cam_from_world, pose.sigma_center_m, pose.sigma_rot_deg, pose.residuals
@@ -26,6 +27,8 @@ __all__ = ["ResectionResult", "space_resection"]
 
 # Scaled normal matrix above this condition number: the pose is not determined.
 _MAX_CONDITION = 1e12
+# The weights depend on the pose: solve, update them, solve again.
+_WEIGHT_UPDATES = 3
 
 
 @dataclass
@@ -70,18 +73,37 @@ class ResectionResult:
         return np.sqrt(np.diag(self.covariance)[3:])
 
 
-def _robust(residual: np.ndarray, scale: float | None) -> np.ndarray:
-    """Shrink a residual block so that its square is Ceres's Cauchy loss of it."""
+def _robust(residuals: np.ndarray, scale: float | None) -> np.ndarray:
+    """Shrink each row so that its square is Ceres's Cauchy loss of it."""
     if scale is None:
-        return residual
-    s = max(float(residual @ residual), 1e-30)
-    return residual * np.sqrt(scale**2 * np.log1p(s / scale**2) / s)
+        return residuals
+    s = np.maximum((residuals**2).sum(axis=1, keepdims=True), 1e-30)
+    return residuals * np.sqrt(scale**2 * np.log1p(s / scale**2) / s)
 
 
 def _project(camera: pycolmap.Camera, in_camera: np.ndarray) -> np.ndarray:
     """Pixels of points in the camera frame; far away if behind the camera."""
-    pixels = [camera.img_from_cam(p) if p[2] > 0 else None for p in in_camera]
-    return np.array([(1e6, 1e6) if p is None else p for p in pixels], dtype=float)
+    return np.nan_to_num(camera.img_from_cam(in_camera), nan=1e6)
+
+
+def _whitening(
+    camera: pycolmap.Camera,
+    rotation: Rotation,
+    offsets: np.ndarray,
+    sigma_px: np.ndarray,
+    sigma_xyz: np.ndarray,
+) -> np.ndarray:
+    """Per point, the 2x2 whitening of the mark and survey errors together, pixels."""
+    survey = np.zeros((len(offsets), 2, 3))  # shift of the projection per sigma
+    for k in range(3):
+        step = np.zeros_like(offsets)
+        step[:, k] = sigma_xyz[:, k]
+        ahead = _project(camera, rotation.apply(offsets + step))
+        behind = _project(camera, rotation.apply(offsets - step))
+        survey[:, :, k] = (ahead - behind) / 2
+    covariance = survey @ survey.transpose(0, 2, 1)
+    covariance += sigma_px[:, None, None] ** 2 * np.eye(2)
+    return np.linalg.inv(np.linalg.cholesky(covariance))
 
 
 def _starting_poses(
@@ -117,8 +139,8 @@ def space_resection(
 ) -> ResectionResult:
     """Estimate the pose of one image from control points and an optional prior.
 
-    The intrinsics are held fixed. The control points move within their survey
-    accuracy, as in the bundle.
+    The intrinsics are held fixed. The survey accuracy of the control points is added
+    to that of their marks, which is the bundle's solution to first order.
 
     Args:
         image_name: The image, as named in `markers` and `camera_poses`.
@@ -190,36 +212,43 @@ def space_resection(
             f"{image_name}: no starting pose from {n} points, give `start`"
         )
 
-    def solve(rotation0: Rotation, center0: np.ndarray) -> OptimizeResult:
+    def solve(
+        rotation0: Rotation, center0: np.ndarray
+    ) -> tuple[OptimizeResult, Rotation, np.ndarray]:
         def residuals(x: np.ndarray) -> np.ndarray:
-            """Unknowns: rotation vector, centre shift, point shifts in sigmas."""
-            rotation = Rotation.from_rotvec(x[:3]) * rotation0
-            center = center0 + x[3:6]
-            shift = x[6:].reshape(-1, 3)
-            points = rotation.apply(xyz + shift * sigma_xyz - center)
-            image = (uv - _project(camera, points)) / sigma_px[:, None]
-            blocks = [_robust(r, markers.robust_loss_scale) for r in image]
-            blocks.append(x[6:])
+            """Unknowns: rotation vector and centre shift, from the last pose."""
+            rotation, center = Rotation.from_rotvec(x[:3]) * rotation0, center0 + x[3:]
+            image = uv - _project(camera, rotation.apply(xyz - center))
+            image = (whitening @ image[:, :, None])[:, :, 0]
+            blocks = [_robust(image, markers.robust_loss_scale).ravel()]
             if prior_center is not None:
                 prior = (center - prior_center) / sigma_center
                 if prior_rotation is not None:
                     turn = (rotation * prior_rotation.inv()).as_rotvec(degrees=True)
                     prior = np.concatenate([prior, turn / sigma_rot])
-                blocks.append(_robust(prior, camera_poses.robust_loss_scale))
+                blocks.append(_robust(prior[None], camera_poses.robust_loss_scale)[0])
             return np.concatenate(blocks)
 
-        return least_squares(
-            residuals,
-            np.zeros(6 + 3 * n),
-            jac="3-point",
-            x_scale="jac",
-            xtol=1e-12,
-            ftol=1e-12,
-            gtol=1e-12,
-        )
+        for _ in range(_WEIGHT_UPDATES):
+            whitening = _whitening(
+                camera, rotation0, xyz - center0, sigma_px, sigma_xyz
+            )
+            solution = least_squares(
+                residuals,
+                np.zeros(6),
+                jac="3-point",
+                x_scale="jac",
+                xtol=1e-12,
+                ftol=1e-12,
+                gtol=1e-12,
+            )
+            rotation0 = Rotation.from_rotvec(solution.x[:3]) * rotation0
+            center0 = center0 + solution.x[3:]
+        return solution, rotation0, center0
 
-    solved = [(solve(*pose), pose) for pose in starts]
-    best, (rotation0, center0) = min(solved, key=lambda s: s[0].cost)
+    best, rotation, center = min(
+        (solve(*pose) for pose in starts), key=lambda s: s[0].cost
+    )
 
     # Unit diagonal first: radians, metres and sigmas have very different scales.
     normal = best.jac.T @ best.jac
@@ -231,8 +260,7 @@ def space_resection(
         raise ValueError(f"{image_name}: the control points do not determine the pose")
     covariance = np.linalg.inv(normal / np.outer(scale, scale)) / np.outer(scale, scale)
 
-    rotation = Rotation.from_rotvec(best.x[:3]) * rotation0
-    center = center0 + best.x[3:6] + origin
+    center = center + origin
     cam_from_world = pycolmap.Rigid3d(
         pycolmap.Rotation3d(rotation.as_quat()), -rotation.apply(center)
     )
@@ -242,7 +270,7 @@ def space_resection(
     )
     return ResectionResult(
         cam_from_world=cam_from_world,
-        covariance=covariance[:6, :6],
+        covariance=covariance,
         residuals=pd.DataFrame(
             {
                 "kind": np.where(is_control, "control", "check"),

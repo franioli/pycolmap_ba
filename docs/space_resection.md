@@ -1,28 +1,35 @@
 # Space resection of a single image
 
 The pose of one image from points with known world coordinates, with the intrinsics
-fixed. Each constraint has the weight it has in the
-[bundle](gcp_bundle_adjustment.md).
+fixed.
 
 ## 1. Model
 
-Unknowns: the rotation $R$ (3), the camera centre $C$ (3) and the control points $X_i$
-(3 each). Minimised:
+Unknowns: the rotation $R$ (3) and the camera centre $C$ (3). Minimised:
 
 $$
-\sum_i \rho\!\left(\frac{\lVert u_i - \pi(R\,(X_i - C)) \rVert^2}{\sigma_{px}^2}\right)
-+ \sum_i \lVert X_i - \hat X_i \rVert^2_{\Sigma_i}
-+ \lVert C - \hat C \rVert^2_{\Sigma_C}
+\sum_i \rho\!\left(\lVert u_i - \pi(R\,(\hat X_i - C)) \rVert^2_{S_i}\right)
++ \lVert C - \hat C \rVert^2_{\Sigma_C},
+\qquad
+S_i = \sigma_{px}^2 I + J_i\, \Sigma_i\, J_i^\top
 $$
 
-$u_i$ is the mark, $\hat X_i$ the surveyed coordinate, $\hat C$ an optional prior
-position (GNSS), $\pi$ the camera model with distortion and $\rho$ the Cauchy loss. An
-attitude prior adds a term on the rotation from $\hat R$ to $R$. The rotation is updated
-as $R = \exp([\omega]_\times) R_0$: always a rotation, with three unknowns.
+$u_i$ is the mark, $\hat X_i$ the surveyed coordinate with covariance $\Sigma_i$,
+$\hat C$ an optional prior position (GNSS), $\pi$ the camera model with distortion,
+$J_i$ the derivative of the projection with respect to the point, and $\rho$ the Cauchy
+loss. An attitude prior adds a term on the rotation from $\hat R$ to $R$. The rotation
+is updated as $R = \exp([\omega]_\times) R_0$: always a rotation, with three unknowns.
+
+The [bundle](gcp_bundle_adjustment.md) estimates the points $X_i$ too, with a prior of
+covariance $\Sigma_i$. Eliminating them gives $S_i$ to first order, so without the
+robust loss the pose is the same as long as $\Sigma_i$ is small against the distance to
+the camera. The loss differs: here it acts on the mark and survey errors together, in
+the bundle on the mark alone. $S_i$ depends on the pose, so it is updated between
+solutions.
 
 ## 2. Redundancy
 
-Each control point adds 2 image and 3 survey equations for 3 unknowns, so
+Each control point adds 2 equations, so
 $r = 2n + 3\,[\text{position}] + 3\,[\text{attitude}] - 6$.
 
 | Control points | Prior position | $r$ | |
@@ -46,8 +53,8 @@ If both apply, both are refined and the lower cost is kept.
 
 ## 4. Covariance
 
-$\Sigma = (J^\top J)^{-1}$ of the whitened problem at the solution, points included, so
-the survey accuracy is propagated into the pose. It follows from the input sigmas and is
+$\Sigma = (J^\top J)^{-1}$ of the whitened problem at the solution. The survey accuracy
+is propagated into the pose through $S_i$. It follows from the input sigmas and is
 not scaled by $\hat\sigma_0$, which is unreliable with so little redundancy.
 
 ## References
