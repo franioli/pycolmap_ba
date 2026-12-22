@@ -179,8 +179,9 @@ class Marker:
         name: Marker label.
         xyz: Surveyed `(x, y, z)` in the project CRS, ellipsoidal height.
         uv: `{image_name: (u, v)}`, the image coordinates in pixels (full
-            resolution, the convention of the COLMAP keypoints). Marked in at
-            least two images, otherwise there is nothing to triangulate.
+            resolution, the convention of the COLMAP keypoints). A check point
+            needs marks in two images to be triangulated; a control point may
+            have one, and then constrains that image like a space resection.
         check: Hold the marker out as a check point: it is triangulated but its
             survey coordinate is not used, so its error is an unbiased accuracy
             estimate. False: a control point, constrained to its coordinate.
@@ -211,8 +212,12 @@ class Marker:
             raise ValueError(
                 f"{label}: uv must be {{image_name: (u, v)}}, got {self.uv!r}"
             ) from None
-        if len(uv) < 2:
-            raise ValueError(f"{label}: marked in {len(uv)} image(s), need at least 2")
+        needed = 2 if self.check else 1
+        if len(uv) < needed:
+            kind = "check" if self.check else "control"
+            raise ValueError(
+                f"{label}: marked in {len(uv)} image(s), a {kind} point needs {needed}"
+            )
         self.uv = uv
 
     def _row(self) -> str:
@@ -392,7 +397,7 @@ class Project:
           `export` writes as `marker_xyz.csv`.
         - `uv`: one row per mark, columns `image_name, marker_name, u, v`.
 
-        Every marker needs marks in at least two images.
+        A check point needs marks in two images, a control point in one.
         """
         table = _read(xyz, index_col=0)
         coordinates = _columns(table, _XYZ, "marker table")

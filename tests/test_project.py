@@ -110,8 +110,8 @@ def test_constraints_come_from_the_project(tmp_path) -> None:
 
 def test_input_validation(tmp_path) -> None:
     """Bad data raises when the objects are built, naming what is wrong."""
-    with pytest.raises(ValueError, match="marker 'M1'.*at least 2"):
-        Marker("M1", (1, 2, 3), {"a.jpg": (1, 2)})
+    with pytest.raises(ValueError, match="marker 'M1'.*a control point needs 1"):
+        Marker("M1", (1, 2, 3), {})
     with pytest.raises(ValueError, match="sigma"):
         Marker("M1", (1, 2, 3), {"a.jpg": (1, 2), "b.jpg": (3, 4)}, sigma_xyz=-1.0)
     with pytest.raises(ValueError, match="need xyz"):
@@ -312,6 +312,14 @@ def test_markers_from_collimation() -> None:
     assert found[0].sigma_uv == 0.7
     with pytest.raises(ValueError, match="not in the project"):
         markers_from_collimation(collimation, marker_sigma_xyz={"nope": 1.0})
+
+    # P4 has one mark: usable on request, as a control point only
+    kwargs = {"single_image": ["P4"], "verbose": False}
+    assert "P4" in [m.name for m in markers_from_collimation(collimation, **kwargs)]
+    held_out = markers_from_collimation(collimation, check_names=["P4"], **kwargs)
+    assert "P4" not in [m.name for m in held_out]
+    with pytest.raises(ValueError, match="check point needs 2"):
+        Marker("P4", (7.0, 8.0, 9.0), {"a.jpg": (1.0, 2.0)}, check=True)
 
 
 def test_sensors_link_images_to_cameras(tmp_path) -> None:

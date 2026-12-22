@@ -48,9 +48,10 @@ Marker(
 - A check point is triangulated but its survey coordinate is not used, so its error
   is an unbiased accuracy estimate; the other markers are control points, constrained
   to their coordinate. `project.check_names` and `project.control_names` list them.
-- A marker needs marks in at least two images, otherwise there is nothing to
-  triangulate: `Marker` refuses to build, so a marker with a single mark has to be
-  left out.
+- A check point needs marks in at least two images, otherwise there is nothing to
+  triangulate. A control point may have a single mark: it then constrains the pose of
+  that image. `markers_from_collimation` skips such points unless they are listed in
+  `single_image`.
 - **An attitude prior** is `rotation`, a quaternion `(x, y, z, w)` of `cam_from_world`
   (COLMAP's convention: it rotates world coordinates into the camera frame), with
   `sigma_rot_deg`. It needs `xyz`. Attitudes are only supported in a local reference

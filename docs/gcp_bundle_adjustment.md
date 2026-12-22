@@ -93,6 +93,10 @@ Only ratios matter.
   only unbiased accuracy estimate; control residuals always flatter. Hold out about a
   third. A marker seen in one image cannot be triangulated, so it cannot be a check
   point.
+- **A control point seen in one image** adds 2 image and 3 prior equations for 3
+  unknowns: 2 net constraints on the pose of that image, as in a space resection. Its
+  position along the ray comes from the survey alone, and no other image checks the
+  mark: judge it by its pixel residual, best before using it as control.
 
 ## 7. References
 
