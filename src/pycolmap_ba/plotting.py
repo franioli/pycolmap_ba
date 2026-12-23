@@ -251,7 +251,7 @@ def plot_tie_points(
         vmax = vmax if vmax is not None else float(np.percentile(errors, 95))
         scatter_kw = {
             "c": errors,
-            "cmap": "turbo",
+            "cmap": "viridis",
             "vmin": 0,
             "vmax": vmax,
         } | scatter_kw
