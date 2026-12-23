@@ -242,7 +242,8 @@ Found by running the features on real blocks ([benchmark](enrich_benchmark.md)):
 
 ## To do
 
-- [ ] Build the default Docker image (COLMAP 4.2.1) with the new code and lock file, then
-  run the tests and `docker/smoke_test.py` in it.
-- [ ] Rerun the stereosfm georeferencing notebook on pycolmap 4.2.
+- [x] Build the default Docker image (COLMAP 4.2.1): built on the GPU workstation; 111 tests
+  and `docker/smoke_test.py` pass on CPU and GPU.
+- [x] Rerun the stereosfm georeferencing notebook on pycolmap 4.2: same results as the code
+  before the review, to 1e-9 m.
 - [x] Full [ENRICH benchmark](enrich_benchmark.md), run on the GPU workstation.
