@@ -1,7 +1,7 @@
 # Benchmarks: common layout, and the ETH3D courtyard
 
-Status: **implemented**, courtyard included ([results](../docs/results/eth3d.md)); only the
-references of the full ENRICH scenes are still to be recorded. Extends `plans/enrich_benchmark.md`.
+Status: **implemented**, courtyard included ([results](../docs/results/eth3d.md)).
+References are recorded for all scenes. Extends `plans/enrich_benchmark.md`.
 
 ## Goal
 

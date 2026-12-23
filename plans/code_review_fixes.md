@@ -245,4 +245,4 @@ Found by running the features on real blocks ([benchmark](enrich_benchmark.md)):
 - [ ] Build the default Docker image (COLMAP 4.2.1) with the new code and lock file, then
   run the tests and `docker/smoke_test.py` in it.
 - [ ] Rerun the stereosfm georeferencing notebook on pycolmap 4.2.
-- [ ] Full [ENRICH benchmark](enrich_benchmark.md), after the matching on the GPU machine.
+- [x] Full [ENRICH benchmark](enrich_benchmark.md), run on the GPU workstation.
