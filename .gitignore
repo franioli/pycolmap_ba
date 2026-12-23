@@ -4,7 +4,7 @@ examples/enrich/data
 examples/enrich/outputs/
 benchmarks/data/
 
-# ENRICH datasets and everything the benchmark derives from them
+# Benchmark datasets and everything derived from them
 benchmarks/data/
 :memory:.ses
 

@@ -50,7 +50,7 @@ class Block:
     def cloud(self) -> ReferenceCloud:
         """The reference cloud with its noise; built once."""
         rng = np.random.default_rng(0)
-        noise = rng.normal(0, self.scene.cloud_sigma_m, self.cloud_xyz.shape)
+        noise = rng.normal(0, self.scene.cloud_noise_m, self.cloud_xyz.shape)
         return ReferenceCloud.from_points(
             self.cloud_xyz + noise,
             sigma_ref=self.scene.cloud_sigma_m,
@@ -65,8 +65,13 @@ class Block:
             camera.params = np.array(camera.params) * [focal_factor, 1.0, 1.0]
         return rec
 
-    def markers(self, control: list[str], **kwargs: Any) -> MarkerConstraints:
-        """Marker constraints; the markers not in `control` are check points."""
+    def markers(self, control: list[str], **kwargs: Any) -> MarkerConstraints | None:
+        """Marker constraints; the markers not in `control` are check points.
+
+        None on a scene without markers.
+        """
+        if not self.truth.markers:
+            return None
         settings = {
             "observations": self.survey.marks,
             "xyz": self.survey.markers,
@@ -96,12 +101,16 @@ class Block:
 
 @dataclass
 class Outcome:
-    """What a case returns, to be scored."""
+    """What a case returns, to be scored.
+
+    A case that adjusts no block sets `scored` and puts its own scores in `extra`.
+    """
 
     reconstruction: pycolmap.Reconstruction
     result: BundleResult | None = None
     check: list[str] = field(default_factory=list)
     extra: dict[str, float] = field(default_factory=dict)
+    scored: bool = False
 
 
 def _adjust(block: Block, rec: pycolmap.Reconstruction, **kwargs: Any) -> BundleResult:
@@ -224,13 +233,17 @@ def _cloud(block: Block, rec: pycolmap.Reconstruction, **kwargs: Any) -> Outcome
     result = _adjust(block, rec, **settings)
     last = result.passes[-1]
     check = list(block.truth.markers)
-    if settings["markers"].control_names:
+    if settings["markers"] is not None and settings["markers"].control_names:
         check = block.truth.check
     return Outcome(
         rec,
         result,
         check,
-        {"cloud_passes": len(result.passes), "cloud_changed": last["changed_fraction"]},
+        {
+            "cloud_passes": len(result.passes),
+            "cloud_changed": last["changed_fraction"],
+            "cloud_matched": last["n_used"] / _n_tracks(rec),
+        },
     )
 
 
@@ -304,6 +317,7 @@ def resection(block: Block) -> Outcome:
             "centre_chi2": float(np.mean(normalised)),
             "n_images": len(centre),
         },
+        scored=True,
     )
 
 
@@ -348,6 +362,11 @@ def _rms(errors: list[np.ndarray] | np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.sum(np.square(errors), axis=1))))
 
 
+def _n_tracks(rec: pycolmap.Reconstruction) -> int:
+    """Tie points that could be matched to the cloud."""
+    return sum(p.track.length() >= 3 for p in rec.points3D.values())
+
+
 def _true_focals(rec: pycolmap.Reconstruction, truth: Truth) -> dict[int, float]:
     return {im.camera_id: truth.focal_px[im.name] for im in rec.images.values()}
 
@@ -365,24 +384,14 @@ def _chi2(errors: dict[Any, np.ndarray], covariances: dict[Any, Any]) -> float:
 def score(block: Block, outcome: Outcome) -> dict[str, float]:
     """Errors against the truth, metres, degrees and pixels, and the statistics."""
     truth, rec, result = block.truth, outcome.reconstruction, outcome.result
-    if not outcome.check:  # not a block (resection): it scored itself
+    if outcome.scored:
         return outcome.extra
-    if result is None:
-        found = triangulate_points(rec, block.survey.marks)
-        xyz = {n: r.to_numpy(float) for n, r in found[["X", "Y", "Z"]].iterrows()}
-    else:
-        xyz = result.marker_xyz
-    check = {n: xyz[n] - truth.markers[n] for n in outcome.check if n in xyz}
-    errors = np.array(list(check.values()))
     images = [im for im in rec.images.values() if im.has_pose]
     centres = {
         im.image_id: im.projection_center() - truth.centers[im.name] for im in images
     }
     focals = _true_focals(rec, truth)
     scores = {
-        "check_xy": _rms(errors[:, :2]),
-        "check_z": _rms(errors[:, 2:]),
-        "check_3d": _rms(errors),
         "centre_rmse": _rms(list(centres.values())),
         "rotation_deg": float(
             np.mean(
@@ -398,7 +407,6 @@ def score(block: Block, outcome: Outcome) -> dict[str, float]:
         "focal_ppm": max(
             abs(rec.cameras[i].params[0] / f - 1) * 1e6 for i, f in focals.items()
         ),
-        "n_check": len(check),
         "n_images": len(images),
     }
     if result is not None:
@@ -407,10 +415,32 @@ def score(block: Block, outcome: Outcome) -> dict[str, float]:
             "sigma0_ratio": factor.ratio,
             "converged": float(result.converged),
             "passes": max(len(result.filter_passes), 1),
-            "check_chi2": _chi2(check, result.marker_covariances()),
             "centre_chi2": _chi2(centres, result.camera_center_covariances()),
         }
+    if outcome.check:
+        scores |= _score_markers(block, outcome)
     return scores | outcome.extra
+
+
+def _score_markers(block: Block, outcome: Outcome) -> dict[str, float]:
+    """Errors of the check points."""
+    truth, result = block.truth, outcome.result
+    if result is None:
+        found = triangulate_points(outcome.reconstruction, block.survey.marks)
+        xyz = {n: r.to_numpy(float) for n, r in found[["X", "Y", "Z"]].iterrows()}
+    else:
+        xyz = result.marker_xyz
+    check = {n: xyz[n] - truth.markers[n] for n in outcome.check if n in xyz}
+    errors = np.array(list(check.values()))
+    scores = {
+        "check_xy": _rms(errors[:, :2]),
+        "check_z": _rms(errors[:, 2:]),
+        "check_3d": _rms(errors),
+        "n_check": len(check),
+    }
+    if result is not None:
+        scores["check_chi2"] = _chi2(check, result.marker_covariances())
+    return scores
 
 
 def run_case(block: Block, name: str) -> dict[str, float]:

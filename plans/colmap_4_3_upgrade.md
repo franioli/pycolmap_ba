@@ -22,4 +22,4 @@ COLMAP 4.2 and pyceres 2.6.
 4. Compare COLMAP's native position priors with `CameraPoseConstraints`.
 5. Check whether `solve()` releases the GIL.
 6. Drop 4.2 and `HAS_GAUGE_API`, move the pins, rebuild the Docker image, run the tests
-   and the [benchmark](../benchmarks/enrich/README.md).
+   and the [benchmark](../benchmarks/README.md).

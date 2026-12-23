@@ -69,7 +69,7 @@ the same model as the images). It tests the estimator, not robustness on real da
 ## Benchmark, quick subsets
 
 One survey realisation (seed 0), December 2026; code and cases in
-[benchmarks/enrich](../../benchmarks/enrich/README.md), all values in its `reference/`
+[benchmarks](../../benchmarks/README.md), all values in its `reference/`
 folder. RMSE in mm, check points and camera centres against the exact truth.
 
 | Case | aerial-nadir: check 3D | centres | statue-half: check 3D | centres |

@@ -1,6 +1,6 @@
 # ENRICH benchmark
 
-Status: **implemented** in `benchmarks/enrich/`; the reference results of the full scenes
+Status: **implemented** in `benchmarks/` (layout: `plans/benchmarks_layout_and_eth3d.md`); the reference results of the full scenes
 are still to be recorded (they need the matching, on a machine with a GPU).
 
 ## Goal

@@ -49,9 +49,9 @@ The tests ([tests/](tests/)) run on a synthetic pycolmap block with known truth:
 
 [enrich_data.py](examples/enrich/enrich_data.py) is a small loader returning plain dataframes. The data is not in the repo and is not downloaded automatically (Aerial 3.8 GB, Statue 11.7 GB, Square 8.9 GB): download `ENRICH-Aerial.zip` / `ENRICH-Statue.zip` from the [project page](https://board.unimib.it/datasets/md7f7c5pzn/1) and unzip them into `examples/enrich/data/`, so that `examples/enrich/data/ENRICH-Statue/cameras.csv` exists (or symlink an existing copy there).
 
-## Benchmark (ENRICH)
+## Benchmarks
 
-[benchmarks/enrich/](benchmarks/enrich/README.md) runs every feature on the full aerial (339 images) and statue (200 images) datasets and scores it against the exact truth: control points, GNSS / INS, intrinsics priors, reference cloud, pre-alignment, space resection and the posterior covariances.
+[benchmarks/](benchmarks/README.md) runs every feature on the full aerial (339 images) and statue (200 images) datasets and scores it against the exact truth: control points, GNSS / INS, intrinsics priors, reference cloud, pre-alignment, space resection and the posterior covariances. A smaller case, ETH3D `courtyard`, uses real photos and a real laser scan.
 
 ## Docs
 
@@ -72,6 +72,7 @@ Background (theory):
 
 Results:
 - [ENRICH-Aerial and synthetic checks](docs/results/enrich.md)
+- [ETH3D courtyard, a real laser scan](docs/results/eth3d.md)
 
 ## Plans
 

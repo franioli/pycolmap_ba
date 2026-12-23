@@ -3,12 +3,12 @@
 Each step is done once and its output reused. Matching is the slow one; it needs only
 pycolmap, so it can run on a machine with a GPU and `database.db` be copied back:
 
-    python benchmarks/enrich/prepare.py match aerial statue    # GPU used if present
-    python benchmarks/enrich/prepare.py map cloud aerial statue
-    python benchmarks/enrich/prepare.py all aerial             # everything
+    python benchmarks/prepare.py match aerial statue courtyard    # GPU used if present
+    python benchmarks/prepare.py map cloud aerial statue courtyard
+    python benchmarks/prepare.py all aerial                       # everything
 
 Outputs, in `<data>/work/<scene>/`: `database.db`, `free/` (the free network, in its
-own arbitrary frame) and `cloud.npy` (samples of the true surface, without noise).
+own arbitrary frame) and `cloud.npy` (the reference cloud, without added noise).
 """
 
 from __future__ import annotations
@@ -19,9 +19,16 @@ from pathlib import Path
 
 import numpy as np
 import pycolmap
-from scenes import DATA_DIR, SCENES, Scene, Truth, load_truth, simulate_survey, work_dir
-
-from pycolmap_ba.geometry import transform_points, umeyama
+from datasets import SCENES
+from scenes import (
+    DATA_DIR,
+    Scene,
+    Truth,
+    load_truth,
+    raw_dir,
+    simulate_survey,
+    work_dir,
+)
 
 STEPS = ("match", "map", "cloud")
 
@@ -31,13 +38,13 @@ def match(scene: Scene, truth: Truth, out: Path, device: pycolmap.Device) -> Non
     path = out / "database.db"
     partial = path.with_suffix(".partial.db")
     partial.unlink(missing_ok=True)
-    # One COLMAP camera per ENRICH camera, SIMPLE_PINHOLE: the renders have no
-    # distortion, square pixels and a centred principal point.
-    for _, group in truth.images.groupby("camera"):
+    # One COLMAP camera per real one, SIMPLE_PINHOLE: every dataset is free of
+    # distortion, with square pixels and a centred principal point.
+    for camera in sorted(set(truth.cameras.values())):
         pycolmap.extract_features(
             partial,
-            truth.root / "images",
-            image_names=group.image_name.tolist(),
+            truth.image_dir,
+            image_names=[n for n, c in truth.cameras.items() if c == camera],
             camera_mode=pycolmap.CameraMode.SINGLE,
             reader_options=pycolmap.ImageReaderOptions(camera_model="SIMPLE_PINHOLE"),
             extraction_options=pycolmap.FeatureExtractionOptions(
@@ -72,6 +79,7 @@ def _set_calibration_and_positions(path: Path, scene: Scene, truth: Truth) -> No
     """The known focal lengths, and noisy positions to choose the pairs from."""
     centers = simulate_survey(scene, truth).centers
     with pycolmap.Database.open(path) as db:
+        db.clear_pose_priors()  # photos with EXIF get empty ones on extraction
         cameras = {c.camera_id: c for c in db.read_all_cameras()}
         for image in db.read_all_images():
             camera = cameras[image.camera_id]
@@ -99,64 +107,14 @@ def reconstruct(truth: Truth, out: Path) -> None:
     options.mapper.filter_max_reproj_error = 2.0
     (out / "mapping").mkdir(exist_ok=True)
     models = pycolmap.incremental_mapping(
-        out / "database.db", truth.root / "images", out / "mapping", options=options
+        out / "database.db", truth.image_dir, out / "mapping", options=options
     )
     if not models:
         raise RuntimeError("incremental mapping produced no model: check the matches")
     model = max(models.values(), key=lambda m: m.num_reg_images())
-    print(f"  {model.num_reg_images()} / {len(truth.images)} images registered")
+    print(f"  {model.num_reg_images()} / {len(truth.centers)} images registered")
     (out / "free").mkdir(exist_ok=True)
     model.write(out / "free")
-
-
-def sample_cloud(scene: Scene, truth: Truth, out: Path) -> None:
-    """Points on the true mesh around the markers, in the dataset's world frame."""
-    import open3d as o3d
-
-    path = truth.root / "3D" / "geometry" / f"{scene.dataset}.obj"
-    mesh = o3d.io.read_triangle_mesh(str(path))
-    vertices = transform_points(
-        _world_from_mesh(path, truth), np.asarray(mesh.vertices)
-    )
-    markers = np.array(list(truth.markers.values()))
-    margin = 0.25 * (markers.max(axis=0) - markers.min(axis=0))[:2].max()
-    low, high = markers.min(axis=0)[:2] - margin, markers.max(axis=0)[:2] + margin
-    keep = ((vertices[:, :2] >= low) & (vertices[:, :2] <= high)).all(axis=1)
-    triangles = np.asarray(mesh.triangles)
-    mesh = o3d.geometry.TriangleMesh(
-        o3d.utility.Vector3dVector(vertices),
-        o3d.utility.Vector3iVector(triangles[keep[triangles].all(axis=1)]),
-    )
-    o3d.utility.random.seed(0)
-    points = np.asarray(mesh.sample_points_uniformly(scene.cloud_points).points)
-    np.save(out / "cloud.npy", points)
-
-
-def _world_from_mesh(path: Path, truth: Truth) -> pycolmap.Sim3d:
-    """The mesh frame, fitted on the marker targets that the mesh contains.
-
-    The axes differ from the world's (Y up) and, for the statue, the scale too.
-    """
-    targets: dict[str, list[list[float]]] = {}
-    target = None
-    with path.open(encoding="utf-8") as file:
-        for line in file:
-            if line.startswith("o "):
-                name = line[2:].strip()[: len("gcp.000")]
-                target = targets.setdefault(name, []) if name in truth.markers else None
-            elif target is not None and line.startswith("v "):
-                target.append([float(v) for v in line.split()[1:4]])
-    if len(targets) < 3:
-        raise RuntimeError(f"{path.name}: found the targets {sorted(targets)} only")
-    source = np.array([np.mean(targets[n], axis=0) for n in targets])
-    world = np.array([truth.markers[n] for n in targets])
-    fit = umeyama(source, world)
-    error = np.linalg.norm(transform_points(fit, source) - world, axis=1)
-    print(
-        f"  mesh frame from {len(targets)} targets: scale {fit.scale:.5f}, "
-        f"residual max {1000 * error.max():.2f} mm"
-    )
-    return fit
 
 
 def main() -> None:
@@ -195,7 +153,8 @@ def main() -> None:
             elif step == "map":
                 reconstruct(truth, out)
             else:
-                sample_cloud(scene, truth, out)
+                points = scene.make_cloud(truth, raw_dir(scene, args.data))
+                np.save(out / "cloud.npy", points)
             print(f"{scene.name}: {step} done in {time.perf_counter() - started:.0f} s")
 
 

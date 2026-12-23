@@ -1,0 +1,7 @@
+case,centre_chi2,centre_rmse,cloud_changed,cloud_matched,cloud_passes,converged,focal_ppm,n_images,passes,prealigned,rotation_deg,seconds,sigma0_ratio,warnings
+free_network,,0.0098862,,,,,0,38,,,0.062462,0.01388,,0
+gnss,1.0539,0.0097901,,,,1,0,38,3,,0.062985,2.0091,1.1348,0
+cloud,102.45,0.0070214,0.0097496,0.95233,5,1,0,38,5,,0.03409,27.707,1.1063,1
+cloud_point_to_plane,103.49,0.0070541,0.012268,0.95241,6,1,0,38,6,,0.034233,8.1867,1.1054,0
+cloud_self_calibration,150.84,0.0076958,0.010481,0.95238,6,1,578.33,38,6,,0.03633,10.64,1.1026,0
+cloud_prealign,101.65,0.0069903,0.0114,0.9522,6,1,0,38,6,1,0.034108,19.481,1.1068,1
